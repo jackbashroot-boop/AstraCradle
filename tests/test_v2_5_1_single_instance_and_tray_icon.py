@@ -4045,6 +4045,69 @@ def test_http400_context_overflow_auto_compaction_and_research_now_tools() -> No
         srv.server_close()
 
 
+def test_multi_source_web_search_and_clean_os_update_tool_selection() -> None:
+    import tempfile
+    from pathlib import Path
+    from astracradle.core.config import AppConfig, ConfigManager
+    from astracradle.core.hermes_agent import HermesAgentManager
+    from astracradle.core.journal import ForensicJournal
+
+    with tempfile.TemporaryDirectory() as td:
+        cm = ConfigManager(base_dir=Path(td) / "astra")
+        hm = HermesAgentManager(cm, ForensicJournal(cm))
+        cfg = AppConfig(hermes_allow_web_search=True)
+        hm.ensure_hermes_home(cfg)
+
+        # 1. Pending OS package/Flatpak/firmware check does NOT get distracted by custom_tool_forge / sop_templates
+        sel_upd = {
+            x["function"]["name"]
+            for x in hm._select_tool_schemas(
+                "Check for pending OS package, Flatpak, and firmware updates without modifying anything yet.",
+                hm._tool_schemas(),
+            )
+        }
+        assert "astra_system_updates" in sel_upd
+        assert "astra_custom_tool_forge" not in sel_upd
+        assert "astra_sop_templates" not in sel_upd
+
+        # 2. Keyword simplifier + simplified-query retry + accurate topic chunk counting
+        assert hm._simplify_search_keywords(
+            "Blue teaming tactics, programs, information, and how to do it completely.", max_words=4
+        ) == "Blue teaming programs"
+
+        calls_seen: list[str] = []
+
+        def _fake_search(q: str, limit: int):
+            calls_seen.append(q)
+            if len(calls_seen) == 1:
+                return []
+            return [{"title": "Blue Team Guide", "url": "https://example.org/blue-team", "snippet": "SIEM, EDR, Velociraptor, Sigma rules."}]
+
+        def _fake_fetch(u: str) -> str:
+            return "Blue team defensive security operations use SIEM, Wazuh, Velociraptor, Zeek, Suricata, and Sigma detection rules. " * 4
+
+        hm.add_library_topic("Blue teaming tactics, programs, information, and how to do it completely.", category="security")
+        hv = hm.harvest_library_topic(
+            "Blue teaming tactics, programs, information, and how to do it completely.",
+            cfg,
+            searcher=_fake_search,
+            fetcher=_fake_fetch,
+        )
+        assert hv["ok"] is True and hv["stored_chunks"] >= 1
+        assert len(calls_seen) == 2
+
+        # Store tool forwards tags and list_library_topics reflects stored items
+        st = hm.execute_tool(
+            "astra_knowledge_library",
+            {"action": "store", "title": "Blue Team Extra", "body": "Extra SOC notes", "category": "security", "tags": "blue_teaming_tactics_programs_information_and_how_to_do_it_completely"},
+            cfg,
+        )
+        assert st["ok"] is True
+        topics = {t["topic"]: t for t in hm.list_library_topics()}
+        assert topics["Blue teaming tactics, programs, information, and how to do it completely."]["items_count"] >= 2
+
+
+
 
 
 

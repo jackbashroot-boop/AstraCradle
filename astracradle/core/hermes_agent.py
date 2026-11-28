@@ -1882,17 +1882,43 @@ class HermesAgentManager:
         self._init_library_db()
         self.library_topics_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
+    @staticmethod
+    def _simplify_search_keywords(query: str, max_words: int = 5) -> str:
+        stop = {
+            "a", "an", "and", "are", "as", "at", "be", "best", "by", "can", "completely",
+            "currently", "do", "does", "for", "from", "how", "i", "in", "info", "information",
+            "into", "is", "it", "my", "needed", "now", "of", "on", "or", "save", "section",
+            "tactics", "that", "the", "think", "this", "to", "what", "with", "you", "your",
+        }
+        words = re.findall(r"[A-Za-z0-9_+]+(?:[.-][A-Za-z0-9_+]+)*", query or "")
+        kept = [w for w in words if w.lower() not in stop and len(w) >= 2]
+        if not kept:
+            kept = words
+        return " ".join(kept[:max_words]).strip()
+
     def list_library_topics(self) -> list[dict[str, Any]]:
         raw = self._load_library_topics_raw()
         self._init_library_db()
         counts: dict[str, tuple[int, int]] = {}
         with sqlite3.connect(self.library_db_path) as conn:
-            for tid in raw.keys():
-                row = conn.execute(
-                    "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM library_items WHERE tags LIKE ?",
-                    (f"%{tid}%",),
-                ).fetchone()
-                counts[tid] = (int(row[0] or 0), int(row[1] or 0))
+            all_rows = conn.execute(
+                "SELECT title, category, source_type, tags, byte_size FROM library_items"
+            ).fetchall()
+        for tid, rec in raw.items():
+            topic_txt = str((rec or {}).get("topic") or "").strip().lower()
+            core_terms = [t.lower() for t in self._simplify_search_keywords(topic_txt, max_words=4).split() if len(t) >= 3]
+            cnt = 0
+            bsz = 0
+            for title, _cat, stype, tags, b_val in all_rows:
+                blob = f"{tags or ''} {title or ''}".lower()
+                tags_low = (tags or "").lower()
+                matched = (tid.lower() in tags_low) or (topic_txt and topic_txt in blob)
+                if not matched and stype in ("web", "learned") and len(core_terms) >= 2:
+                    matched = sum(1 for t in core_terms[:3] if t in blob) >= min(2, len(core_terms))
+                if matched:
+                    cnt += 1
+                    bsz += int(b_val or 0)
+            counts[tid] = (cnt, bsz)
         out: list[dict[str, Any]] = []
         for tid in sorted(raw.keys()):
             rec = dict(raw[tid] or {})
@@ -2058,6 +2084,10 @@ class HermesAgentManager:
         search_fn = searcher or self._web_search_impl
         hits = search_fn(query, 6) or []
         if not hits:
+            core_q = self._simplify_search_keywords(query, max_words=4)
+            if core_q and core_q.lower() != query.lower():
+                hits = search_fn(core_q, 6) or []
+        if not hits:
             return {"ok": False, "topic": query, "stored_chunks": 0, "reason": "No web results returned."}
 
         # Rank official documentation domains first
@@ -2073,6 +2103,24 @@ class HermesAgentManager:
         pages_fetched = 0
 
         def _default_fetch(u: str) -> str:
+            # For Wikipedia URLs, prefer MediaWiki clean plain-text extract API for dense, clean docs
+            if "en.wikipedia.org/wiki/" in u and fetcher is None:
+                try:
+                    w_title = urllib.parse.unquote(u.split("/wiki/", 1)[1]).split("#", 1)[0]
+                    ex_url = (
+                        "https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1"
+                        f"&titles={urllib.parse.quote_plus(w_title)}&format=json"
+                    )
+                    req_w = urllib.request.Request(ex_url, headers={"User-Agent": "AstraCradle/2.5.1"})
+                    with urllib.request.urlopen(req_w, timeout=10) as rw:
+                        wd = json.loads(rw.read().decode("utf-8", errors="ignore"))
+                    pages_map = (wd.get("query") or {}).get("pages") or {}
+                    for _pid, pinfo in pages_map.items():
+                        ext = str((pinfo or {}).get("extract") or "").strip()
+                        if len(ext) >= 120:
+                            return ext[:40_000]
+                except Exception:
+                    pass
             req = urllib.request.Request(
                 u,
                 headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AstraCradle-Hermes/2.5.1"},
@@ -2094,6 +2142,8 @@ class HermesAgentManager:
                     page_txt = ""
             if len(page_txt) < 120:
                 page_txt = f"{title}\n\n{snip}\nSource: {url}".strip()
+                if len(page_txt) < 60:
+                    continue
             else:
                 pages_fetched += 1
 
@@ -2145,14 +2195,14 @@ class HermesAgentManager:
             targets = [t["topic_id"] for t in self.list_library_topics()]
         stored_total = 0
         pages_total = 0
-        for tgt in targets[:8]:
+        for tgt in targets[:20]:
             try:
                 hr = self.harvest_library_topic(tgt, config, max_pages=2)
                 stored_total += int(hr.get("stored_chunks", 0) or 0)
                 pages_total += int(hr.get("pages_fetched", 0) or 0)
             except Exception:
                 continue
-        return {"ok": True, "stored": stored_total, "pages_fetched": pages_total, "topics_processed": len(targets[:8])}
+        return {"ok": True, "stored": stored_total, "pages_fetched": pages_total, "topics_processed": len(targets[:20])}
 
     def get_library_stats(self, config: AppConfig | None = None) -> dict[str, Any]:
         self._init_library_db()
@@ -5532,7 +5582,116 @@ class HermesAgentManager:
                             break
             except Exception:
                 pass
-        return results
+        # 3. Open live APIs fallback when DuckDuckGo HTML returns 202 bot-challenge or Instant Answer has no multi-word match
+        if len(results) < max_results:
+            seen_urls = {str(r.get("url") or "").strip() for r in results if r.get("url")}
+            core_q = self._simplify_search_keywords(q, max_words=4) or q
+            q_terms = [core_q, q] if core_q.lower() != q.lower() else [q]
+            low_q = q.lower()
+
+            def _append_res(title_v: str, url_v: str, snip_v: str) -> None:
+                u_clean = (url_v or "").strip()
+                if not u_clean or u_clean in seen_urls:
+                    return
+                seen_urls.add(u_clean)
+                results.append(
+                    {
+                        "title": self._strip_html_to_text(title_v)[:140] or core_q,
+                        "url": u_clean,
+                        "snippet": self._strip_html_to_text(snip_v)[:320],
+                    }
+                )
+
+            # 3a. ArchWiki OpenSearch for Linux/Arch/systemd/PipeWire/GPU/Wayland/shell topics
+            if any(k in low_q for k in ("linux", "arch", "cachy", "systemd", "pipewire", "pacman", "fish", "zsh", "rocm", "amd", "gpu", "wayland", "hyprland", "kernel")):
+                for term in q_terms:
+                    if len(results) >= max_results:
+                        break
+                    try:
+                        req_aw = urllib.request.Request(
+                            f"https://wiki.archlinux.org/api.php?action=opensearch&search={urllib.parse.quote_plus(term)}&limit=4&format=json",
+                            headers={"User-Agent": "AstraCradle/2.5.1"},
+                        )
+                        with urllib.request.urlopen(req_aw, timeout=8) as r_aw:
+                            aw = json.loads(r_aw.read().decode("utf-8", errors="ignore"))
+                        if isinstance(aw, list) and len(aw) >= 4:
+                            titles_aw, descs_aw, urls_aw = aw[1], aw[2], aw[3]
+                            for i_aw, u_aw in enumerate(urls_aw):
+                                t_aw = titles_aw[i_aw] if i_aw < len(titles_aw) else term
+                                d_aw = descs_aw[i_aw] if i_aw < len(descs_aw) else f"ArchWiki documentation for {t_aw}"
+                                _append_res(f"ArchWiki: {t_aw}", str(u_aw), str(d_aw or f"ArchWiki official documentation for {t_aw}"))
+                    except Exception:
+                        pass
+
+            # 3b. StackExchange Q&A API (Unix, Security, StackOverflow)
+            se_site = "security" if any(k in low_q for k in ("blue team", "security", "malware", "defense", "soc", "hardening", "cve", "pentest")) else (
+                "unix" if any(k in low_q for k in ("linux", "systemd", "pipewire", "bash", "fish", "zsh", "arch", "pacman", "kernel", "ubuntu")) else "stackoverflow"
+            )
+            for term in q_terms:
+                if len(results) >= max_results:
+                    break
+                try:
+                    req_se = urllib.request.Request(
+                        f"https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q={urllib.parse.quote_plus(term)}&site={se_site}&pagesize=4",
+                        headers={"User-Agent": "AstraCradle/2.5.1"},
+                    )
+                    with urllib.request.urlopen(req_se, timeout=8) as r_se:
+                        se_data = json.loads(r_se.read().decode("utf-8", errors="ignore"))
+                    for it in se_data.get("items") or []:
+                        tags_str = ", ".join(it.get("tags") or [])
+                        _append_res(
+                            str(it.get("title") or term),
+                            str(it.get("link") or ""),
+                            f"StackExchange ({se_site}) · Score {it.get('score', 0)} · Answers {it.get('answer_count', 0)} · Tags: {tags_str}",
+                        )
+                        if len(results) >= max_results:
+                            break
+                except Exception:
+                    pass
+
+            # 3c. Wikipedia Search API (reliable for broad concepts, security, tools, languages)
+            for term in q_terms:
+                if len(results) >= max_results:
+                    break
+                try:
+                    req_wk = urllib.request.Request(
+                        f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote_plus(term)}&format=json&srlimit=4",
+                        headers={"User-Agent": "AstraCradle/2.5.1"},
+                    )
+                    with urllib.request.urlopen(req_wk, timeout=8) as r_wk:
+                        wk_data = json.loads(r_wk.read().decode("utf-8", errors="ignore"))
+                    for it in (wk_data.get("query") or {}).get("search") or []:
+                        w_title = str(it.get("title") or "").strip()
+                        if not w_title:
+                            continue
+                        w_url = f"https://en.wikipedia.org/wiki/{urllib.parse.quote(w_title.replace(' ', '_'))}"
+                        _append_res(w_title, w_url, str(it.get("snippet") or ""))
+                        if len(results) >= max_results:
+                            break
+                except Exception:
+                    pass
+
+            # 3d. GitHub Repository Search API (great for Ollama, ROCm, pytest, blue teaming tools, Python 3.14)
+            if len(results) < max_results:
+                try:
+                    req_gh = urllib.request.Request(
+                        f"https://api.github.com/search/repositories?q={urllib.parse.quote_plus(core_q)}&per_page=4",
+                        headers={"User-Agent": "AstraCradle/2.5.1", "Accept": "application/vnd.github+json"},
+                    )
+                    with urllib.request.urlopen(req_gh, timeout=8) as r_gh:
+                        gh_data = json.loads(r_gh.read().decode("utf-8", errors="ignore"))
+                    for repo in gh_data.get("items") or []:
+                        _append_res(
+                            str(repo.get("full_name") or repo.get("name") or core_q),
+                            str(repo.get("html_url") or ""),
+                            f"GitHub ({repo.get('stargazers_count', 0)} stars) — {str(repo.get('description') or '')[:220]}",
+                        )
+                        if len(results) >= max_results:
+                            break
+                except Exception:
+                    pass
+
+        return results[:max(1, int(max_results))]
 
     def _check_write_permission(self, target_path: Path, perm: str, adapter: Any) -> str | None:
         if perm == "read_only":
@@ -6857,6 +7016,7 @@ class HermesAgentManager:
                         category=str(args.get("category") or "learned"),
                         source_type="learned",
                         source_url=str(args.get("source_url") or ""),
+                        tags=str(args.get("tags") or ""),
                         config=config,
                     )
                 if act == "prefetch":
@@ -7776,10 +7936,10 @@ class HermesAgentManager:
             "astra_system_status",
             "memory_search",
             "astra_knowledge_library",
-            "astra_custom_tool_forge",
-            "astra_sop_templates",
             "astra_verify_work",
         }
+        if any(w in low for w in ("custom tool", "custom_tool", "forge", "macro", "combine", "automate", "workflow", "template", "playbook", "sop", "standard operating")):
+            selected_names.update({"astra_custom_tool_forge", "astra_sop_templates"})
 
         if any(w in low for w in ("scan", "fix", "autofix", "heal", "clean", "ram", "cpu", "gpu", "thermal", "temp", "fan", "probalance", "process", "kill", "startup", "autorun", "rollback", "undo", "dependency", "dependencies", "audio", "pipewire", "display", "usb", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus")):
             selected_names.update({
@@ -7795,7 +7955,8 @@ class HermesAgentManager:
             selected_names.update({"astra_journal_and_crashes", "astra_services_and_storage", "astra_deep_scan", "astra_self_heal_repair", "astra_system_updates", "sudo_exec"})
         if any(w in low for w in ("screen", "display", "page", "webpage", "web page", "clipboard", "copy", "paste", "ocr", "voice", "speak", "mic", "dictate", "picture", "image", "photo", "screenshot", "video", "clip", "mp4", "mkv", "mov", "webm", "audio", "mp3", "wav", "media", "pdf", "docx", "xlsx", "pptx")):
             selected_names.update({"astra_screen_and_clipboard", "astra_voice_io", "astra_inspect_media", "web_fetch"})
-        if re.search(r"\b(?:astra|astracradle)\b", low) or any(w in low for w in ("code", "file", "edit", "write", "read", "grep", "search", "changes", "improve", "review", "feature", "build", "test", "update", "patch", "script", "python", "shell", "command", "terminal", "sudo", "git", "github", "push", "pull", "backup", "tool", "macro", "combine", "automate", "workflow", "template", "playbook", "sop")):
+        _os_pkg_update_prompt = any(w in low for w in ("os package", "flatpak", "firmware", "pacman", "apt", "dnf", "update my pc", "update pc", "update system", "pending os", "system updates")) and not re.search(r"\b(?:astra|astracradle|git|code|repo|source)\b", low)
+        if re.search(r"\b(?:astra|astracradle)\b", low) or any(w in low for w in ("code", "file", "edit", "write", "read", "grep", "search", "changes", "improve", "review", "feature", "build", "test", "patch", "script", "python", "shell", "command", "terminal", "sudo", "git", "github", "push", "pull", "backup", "tool", "macro", "combine", "automate", "workflow", "template", "playbook", "sop")) or ("update" in low and not _os_pkg_update_prompt):
             selected_names.update({
                 "file_read", "file_write", "file_edit", "list_dir", "grep_search",
                 "astra_dev_self_build", "astra_git_sync", "astra_journal_and_crashes",
@@ -7808,7 +7969,7 @@ class HermesAgentManager:
             })
 
         # If prompt looked action-oriented without hitting a narrow group, provide the core OS + screen + memory trio
-        if len(selected_names) <= 6:
+        if len(selected_names) <= 4:
             selected_names.update({
                 "astra_deep_scan", "astra_pc_usage_summary", "astra_journal_and_crashes",
                 "astra_services_and_storage", "astra_screen_and_clipboard", "astra_fix_safe",
