@@ -4107,6 +4107,34 @@ def test_multi_source_web_search_and_clean_os_update_tool_selection() -> None:
         assert topics["Blue teaming tactics, programs, information, and how to do it completely."]["items_count"] >= 2
 
 
+def test_floating_mini_orb_requires_explicit_permission_and_blocks_legacy_auto_popup() -> None:
+    import json
+    import tempfile
+    from pathlib import Path
+    from astracradle.core.config import AppConfig, ConfigManager
+
+    with tempfile.TemporaryDirectory() as td:
+        cm = ConfigManager(base_dir=Path(td) / "astra")
+        # 1. Fresh default config keeps both flags False
+        fresh = cm.load()
+        assert fresh.floating_orb_on_minimize is False
+        assert fresh.floating_orb_explicitly_permitted is False
+
+        # 2. Legacy config with floating_orb_on_minimize=True (no explicit permission) is automatically neutralized
+        cm.config_path.write_text(json.dumps({"floating_orb_on_minimize": True}), encoding="utf-8")
+        legacy_loaded = cm.load()
+        assert legacy_loaded.floating_orb_on_minimize is False
+        assert legacy_loaded.floating_orb_explicitly_permitted is False
+
+        # 3. Only explicit user opt-in (both flags True) allows floating_orb_on_minimize to stay True
+        opted_in = AppConfig(floating_orb_on_minimize=True, floating_orb_explicitly_permitted=True)
+        cm.save(opted_in)
+        reloaded = cm.load()
+        assert reloaded.floating_orb_on_minimize is True
+        assert reloaded.floating_orb_explicitly_permitted is True
+
+
+
 
 
 

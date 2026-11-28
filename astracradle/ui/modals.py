@@ -2558,6 +2558,8 @@ class SetupWizardDialog(ctk.CTkToplevel):
             "desktop_icon": bool(self.v_desktop_icon.get()),
             "show_tray_icon": bool(self.v_tray_icon.get()),
             "minimize_to_tray": bool(self.v_min_to_tray.get()),
+            "floating_orb_on_minimize": bool(self.v_floating_orb.get()),
+            "floating_orb_explicitly_permitted": bool(self.v_floating_orb.get()),
             "desktop_widget_enabled": bool(self.v_desktop_widget.get()),
             "launch_at_login": bool(self.v_launch_login.get()),
         }
@@ -2604,6 +2606,7 @@ class SetupWizardDialog(ctk.CTkToplevel):
                 ("desktop_icon", self.v_desktop_icon),
                 ("show_tray_icon", self.v_tray_icon),
                 ("minimize_to_tray", self.v_min_to_tray),
+                ("floating_orb_on_minimize", self.v_floating_orb),
                 ("desktop_widget_enabled", self.v_desktop_widget),
                 ("launch_at_login", self.v_launch_login),
             ):
@@ -3272,6 +3275,8 @@ class SetupWizardDialog(ctk.CTkToplevel):
             "desktop_icon": bool(self.v_desktop_icon.get()),
             "show_tray_icon": bool(self.v_tray_icon.get()),
             "minimize_to_tray": bool(self.v_min_to_tray.get()),
+            "floating_orb_on_minimize": bool(self.v_floating_orb.get()),
+            "floating_orb_explicitly_permitted": bool(self.v_floating_orb.get()),
             "desktop_widget_enabled": bool(self.v_desktop_widget.get()),
             "launch_at_login": bool(self.v_launch_login.get()),
             "astrashield_auto_start": bool(self.v_shield_autostart.get()),

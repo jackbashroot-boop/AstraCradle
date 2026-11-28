@@ -790,7 +790,11 @@ class AstraCradleApp(ctk.CTk):
             self._start_hover_icon_anim(boost=False)
 
     def _show_mini_orb(self) -> None:
-        if not getattr(self.config_obj, "floating_orb_on_minimize", False):
+        if not (
+            bool(getattr(self.config_obj, "floating_orb_on_minimize", False))
+            and bool(getattr(self.config_obj, "floating_orb_explicitly_permitted", False))
+        ):
+            self._hide_mini_orb()
             return
         if not self._show_startup_popups:
             return
@@ -1078,6 +1082,10 @@ class AstraCradleApp(ctk.CTk):
             menu.add_command(
                 label="Toggle Desktop Widget",
                 command=lambda: self._ui_queue.put(("toggle_widget", None, None)),
+            )
+            menu.add_command(
+                label="Disable Floating Mini-Orb (Don't Show Again)",
+                command=self._disable_floating_orb_forever,
             )
             menu.add_separator()
             menu.add_command(
@@ -8146,7 +8154,12 @@ class AstraCradleApp(ctk.CTk):
                 ),
                 (
                     "Floating Mini-Orb When Minimized (Off by Default)",
-                    ctk.CTkSwitch(sec_ui, text="Show optional floating Mini-Orb shortcut when minimized to tray", variable=self.set_floating_orb_var),
+                    ctk.CTkSwitch(
+                        sec_ui,
+                        text="Show optional floating Mini-Orb shortcut when minimized to tray",
+                        variable=self.set_floating_orb_var,
+                        command=self._on_toggle_floating_orb_setting,
+                    ),
                     "Optional circular desktop shortcut that floats when AstraCradle is minimized (default is OFF).",
                 ),
                 (
@@ -8661,6 +8674,31 @@ class AstraCradleApp(ctk.CTk):
                 self._bt_battery_poll_in_flight = False
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _disable_floating_orb_forever(self) -> None:
+        self.config_obj.floating_orb_on_minimize = False
+        self.config_obj.floating_orb_explicitly_permitted = False
+        if hasattr(self, "set_floating_orb_var"):
+            try:
+                self.set_floating_orb_var.set(False)
+            except Exception:
+                pass
+        self._hide_mini_orb()
+        try:
+            self.cfg_mgr.save(self.config_obj)
+        except Exception:
+            pass
+
+    def _on_toggle_floating_orb_setting(self) -> None:
+        want = bool(self.set_floating_orb_var.get()) if hasattr(self, "set_floating_orb_var") else False
+        self.config_obj.floating_orb_on_minimize = want
+        self.config_obj.floating_orb_explicitly_permitted = want
+        if not want:
+            self._hide_mini_orb()
+        try:
+            self.cfg_mgr.save(self.config_obj)
+        except Exception:
+            pass
 
     def _on_toggle_desktop_widget_setting(self) -> None:
         want = bool(self.set_desktop_widget_var.get()) if hasattr(self, "set_desktop_widget_var") else False
@@ -9910,7 +9948,11 @@ class AstraCradleApp(ctk.CTk):
         if hasattr(self, "set_boot_splash_var"):
             self.config_obj.boot_star_gather_splash = bool(self.set_boot_splash_var.get())
         if hasattr(self, "set_floating_orb_var"):
-            self.config_obj.floating_orb_on_minimize = bool(self.set_floating_orb_var.get())
+            want_orb = bool(self.set_floating_orb_var.get())
+            self.config_obj.floating_orb_on_minimize = want_orb
+            self.config_obj.floating_orb_explicitly_permitted = want_orb
+            if not want_orb:
+                self._hide_mini_orb()
         if hasattr(self, "set_hover_icon_var"):
             self.config_obj.hover_icon_animation = bool(self.set_hover_icon_var.get())
         if hasattr(self, "set_solar_backdrop_var"):

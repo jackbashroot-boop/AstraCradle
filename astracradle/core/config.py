@@ -405,6 +405,7 @@ class AppConfig:
     animations_enabled: bool = True
     boot_star_gather_splash: bool = True
     floating_orb_on_minimize: bool = False
+    floating_orb_explicitly_permitted: bool = False
     hover_icon_animation: bool = True
     solar_backdrop_enabled: bool = True
     desktop_widget_enabled: bool = False
@@ -615,6 +616,7 @@ class AppConfig:
             "show_tray_icon",
             "minimize_to_tray",
             "floating_orb_on_minimize",
+            "floating_orb_explicitly_permitted",
             "desktop_widget_enabled",
             "launch_at_login",
             "astrashield_auto_start",
@@ -852,6 +854,10 @@ class ConfigManager:
         # Existing pre-wizard installs that already answered consent shouldn't be blocked on upgrade
         if "setup_wizard_completed" not in filtered and bool(filtered.get("consent_prompted", False)):
             filtered["setup_wizard_completed"] = True
+        # Never allow the floating Mini-Orb to pop out from legacy configs without explicit user permission
+        if not bool(filtered.get("floating_orb_explicitly_permitted", False)):
+            filtered["floating_orb_on_minimize"] = False
+            filtered["floating_orb_explicitly_permitted"] = False
         filtered["custom_protected_paths"] = _safe_str_list(
             filtered.get("custom_protected_paths"), defaults.custom_protected_paths
         )
