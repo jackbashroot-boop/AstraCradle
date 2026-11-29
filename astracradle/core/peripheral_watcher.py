@@ -69,11 +69,23 @@ class PeripheralHotplugWatcher:
 
     def process_hotplug_event(self, reason: str = "hotplug", *, force_notify: bool = False) -> dict[str, Any]:
         """Rescans Bluetooth & USB devices, applies saved native integrations, and alerts on <20% battery."""
+        from .chassis_profiles import ChassisProfileEngine
+
         cfg = self.cfg_mgr.load()
         applied = self.integrator.apply_saved_integrations()
         applied_count = len(applied) if isinstance(applied, list) else int(applied.get("applied", 0))
         bt_devs = self.integrator.lan_tv_shield.scan_bluetooth_devices()
         usb_devs = self.integrator.usb_guard.scan_all_peripherals()
+
+        chassis_res: dict[str, Any] = {}
+        try:
+            chassis_res = ChassisProfileEngine(self.cfg_mgr, self.journal).apply_smart_profile(
+                cfg,
+                bt_devices=bt_devs,
+                save=(reason != "startup_baseline"),
+            )
+        except Exception as exc:
+            log_suppressed(self.journal, "watcher_chassis_profile", exc)
 
         threshold = int(getattr(cfg, "bluetooth_low_battery_threshold", 20) or 20)
         low_battery: list[dict[str, Any]] = []
@@ -103,6 +115,8 @@ class PeripheralHotplugWatcher:
             "usb_count": len(usb_devs),
             "applied_integrations": applied_count,
             "low_battery": low_battery,
+            "chassis_profile": chassis_res.get("active_profile", ""),
+            "profile_switched": bool(chassis_res.get("changed", False)),
         }
         if changed or low_battery:
             try:

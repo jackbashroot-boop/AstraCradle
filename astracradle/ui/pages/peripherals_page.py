@@ -371,10 +371,17 @@ def render_peripherals_page(app: AstraCradleApp) -> None:
             conn_txt = "Connected" if conn_now else ("Paired" if getattr(d, "paired", False) else "Nearby")
             kind_txt = str(getattr(d, "device_kind", "") or "bluetooth")
             trust_txt = " · Trusted" if getattr(d, "trusted", False) else ""
+            codec_lbl = ""
+            if hasattr(app, "peripheral_drivers"):
+                card_key = d.mac.replace(":", "_")
+                cinfo = audio_cards.get(card_key) or {}
+                prof = str(cinfo.get("active_profile") or "")
+                if prof:
+                    codec_lbl = app.peripheral_drivers.detect_codec_label(prof)
 
             ctk.CTkLabel(
                 row,
-                text=f"[{conn_txt} · {kind_txt}{trust_txt}] {d.name} ({d.mac})",
+                text=f"[{conn_txt} · {kind_txt}{trust_txt}] {d.name} ({d.mac}){'  ·  🎧 ' + codec_lbl if codec_lbl else ''}",
                 font=f["small_bold"],
                 text_color=(p.accent_coral if is_low else p.text_primary),
             ).pack(side="left", padx=10, pady=6)
@@ -614,3 +621,135 @@ def render_peripherals_page(app: AstraCradleApp) -> None:
         wraplength=wrap_w,
         justify="left",
     ).pack(anchor="w", padx=14, pady=(0, 10))
+
+    # ── 6. Firmware & Gamepad/HID Center ──────────────────────────────────
+    fw_card = ctk.CTkFrame(
+        parent, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
+    )
+    fw_card.pack(fill="x", pady=(0, 8))
+    fw_hdr = ctk.CTkFrame(fw_card, fg_color="transparent")
+    fw_hdr.pack(fill="x", padx=14, pady=(10, 4))
+    ctk.CTkLabel(
+        fw_hdr,
+        text="Firmware Updates (fwupdmgr) & Gamepad / HID Input Center",
+        font=f["body_bold"],
+        text_color=p.accent_brass,
+    ).pack(side="left")
+
+    def _check_fw_async() -> None:
+        if not hasattr(app, "peripheral_drivers"):
+            return
+        app.show_toast("Checking firmware updates (fwupdmgr) & HID inputs...", important=False)
+
+        def _fw_w() -> None:
+            ups = app.peripheral_drivers.check_firmware_updates()
+            hids = app.peripheral_drivers.probe_hid_inputs()
+            app._latest_fw_updates = ups
+            app._latest_hid_inputs = hids
+            app.after(
+                0,
+                lambda: (
+                    render_peripherals_page(app),
+                    app.show_toast(
+                        f"Firmware check complete: {len(ups)} update(s) available · {len(hids)} HID/gamepad node(s)."
+                    ),
+                ),
+            )
+
+        threading.Thread(target=_fw_w, daemon=True).start()
+
+    ctk.CTkButton(
+        fw_hdr,
+        text="Check Firmware & HID",
+        width=165,
+        height=26,
+        fg_color=p.bg_elevated,
+        hover_color=p.accent_cyan,
+        text_color=p.text_primary,
+        font=f["caption"],
+        command=_check_fw_async,
+    ).pack(side="right")
+
+    hid_items = list(getattr(app, "_latest_hid_inputs", None) or (driver_report.get("hid_inputs") or []))
+    fw_items = list(getattr(app, "_latest_fw_updates", None) or [])
+    fw_lines = [f"• {u.get('device')}: {u.get('current_version')} -> {u.get('available_version')}" for u in fw_items]
+    hid_lines = [f"• [{h.get('kind', 'hid').upper()}] {h.get('name')} ({h.get('node')})" for h in hid_items]
+    ctk.CTkLabel(
+        fw_card,
+        text=(
+            "Pending Firmware Updates:\n  " + ("\n  ".join(fw_lines[:5]) if fw_lines else "Click 'Check Firmware & HID' to query fwupdmgr (0 pending cached).")
+            + "\n\nActive Gamepads & Gaming HID Nodes:\n  " + ("\n  ".join(hid_lines[:6]) if hid_lines else "No gamepads/HID gaming nodes active right now.")
+        ),
+        font=f["mono_small"],
+        text_color=p.text_secondary,
+        wraplength=wrap_w,
+        justify="left",
+    ).pack(anchor="w", padx=14, pady=(0, 10))
+
+    # ── 7. Smart Chassis Profile (Desktop vs Laptop) & Adaptive Mesh Storage ─
+    try:
+        from ...core.adaptive_storage import AdaptiveMeshStorageEngine
+        from ...core.chassis_profiles import ChassisProfileEngine
+
+        cpe = ChassisProfileEngine(app.cfg_mgr, app.journal)
+        ctx = cpe.detect_context(cfg, bt_devices=bt_devs)
+        mesh = AdaptiveMeshStorageEngine(app.cfg_mgr, app.journal, rollback_mgr=getattr(app, "rollback_mgr", None))
+        drives = mesh.discover_drives()
+        mesh_card = ctk.CTkFrame(
+            parent, fg_color=p.bg_card, border_width=1, border_color=p.accent_jade, corner_radius=12
+        )
+        mesh_card.pack(fill="x", pady=(0, 8))
+        mh = ctk.CTkFrame(mesh_card, fg_color="transparent")
+        mh.pack(fill="x", padx=14, pady=(10, 4))
+        ctk.CTkLabel(
+            mh,
+            text=f"Smart Chassis ({ctx.form_factor.upper()}) & Adaptive Mesh Storage ({len(drives)} drive(s))",
+            font=f["body_bold"],
+            text_color=p.accent_jade,
+        ).pack(side="left")
+
+        if hasattr(app, "on_sync_adaptive_mesh"):
+            ctk.CTkButton(
+                mh,
+                text="Sync Mesh Pool",
+                width=130,
+                height=26,
+                fg_color=p.accent_jade,
+                text_color="#071510",
+                font=f["caption"],
+                command=lambda: (app.on_sync_adaptive_mesh(), render_peripherals_page(app)),
+            ).pack(side="right", padx=(6, 0))
+        if hasattr(app, "on_apply_smart_chassis_profile"):
+            ctk.CTkButton(
+                mh,
+                text="Auto-Tune Chassis",
+                width=140,
+                height=26,
+                fg_color=p.bg_elevated,
+                hover_color=p.accent_cyan,
+                text_color=p.text_primary,
+                font=f["caption"],
+                command=lambda: (app.on_apply_smart_chassis_profile(), render_peripherals_page(app)),
+            ).pack(side="right")
+
+        drv_lines = [
+            f"• {d.mountpoint} [{d.tier.upper()} · {d.role}] — {d.free_bytes / (1024**3):.1f} GB free / {d.total_bytes / (1024**3):.1f} GB ({d.used_pct:.0f}% used)"
+            for d in drives[:6]
+        ]
+        ctk.CTkLabel(
+            mesh_card,
+            text=(
+                f"Chassis Context: {ctx.form_factor.title()} · Power: {ctx.power_source.upper()}"
+                + (f" ({ctx.battery_pct:.0f}%)" if ctx.battery_pct is not None else "")
+                + f" · Recommended Profile: {ctx.recommended_profile}\n"
+                + f"Reason: {ctx.reason}\n\n"
+                + f"Physical Drives (Safe Non-Destructive Mesh Pool — {mesh.mesh_root}):\n  "
+                + ("\n  ".join(drv_lines) if drv_lines else "No eligible drives discovered.")
+            ),
+            font=f["mono_small"],
+            text_color=p.text_secondary,
+            wraplength=wrap_w,
+            justify="left",
+        ).pack(anchor="w", padx=14, pady=(0, 10))
+    except Exception:
+        pass

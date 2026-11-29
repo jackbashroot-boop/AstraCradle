@@ -125,6 +125,7 @@ class EquilibriumGauge(tk.Canvas):
         self._display_score: float = 0.0
         self._orbit_deg: float = 0.0
         self._pulse_phase: float = 0.0
+        self._last_ts: float = time.monotonic()
         self._after_id: str | None = None
         self.animate_enabled = animate
         self._paused = False
@@ -137,6 +138,7 @@ class EquilibriumGauge(tk.Canvas):
     def set_paused(self, paused: bool) -> None:
         self._paused = bool(paused)
         if not self._paused and self.animate_enabled and self._after_id is None:
+            self._last_ts = time.monotonic()
             self._tick_anim()
 
     def _on_destroy(self, _event=None) -> None:
@@ -168,18 +170,25 @@ class EquilibriumGauge(tk.Canvas):
         try:
             if not self.winfo_exists():
                 return
+            mapped = bool(self.winfo_ismapped())
         except Exception:
             return
         if self.animate_enabled and not self._paused:
+            now = time.monotonic()
+            dt_scale = max(0.25, min(2.5, (now - self._last_ts) / 0.030))
+            self._last_ts = now
+            if not mapped:
+                self._after_id = self.after(240, self._tick_anim)
+                return
             diff = self.score - self._display_score
             if abs(diff) > 0.15:
-                self._display_score += diff * 0.18
+                self._display_score += diff * min(0.65, 0.18 * dt_scale)
             else:
                 self._display_score = float(self.score)
-            self._orbit_deg = (self._orbit_deg + 1.35) % 360.0
-            self._pulse_phase = (self._pulse_phase + 0.095) % (2.0 * math.pi)
+            self._orbit_deg = (self._orbit_deg + 1.35 * dt_scale) % 360.0
+            self._pulse_phase = (self._pulse_phase + 0.095 * dt_scale) % (2.0 * math.pi)
             self.draw()
-            self._after_id = self.after(30, self._tick_anim)
+            self._after_id = self.after(24, self._tick_anim)
 
     def draw(self) -> None:
         self.delete("all")
@@ -315,6 +324,9 @@ class DysonOrbitalBeacon(tk.Canvas):
         try:
             if not self.winfo_exists():
                 return
+            if not self.winfo_ismapped():
+                self._after_id = self.after(250, self._tick)
+                return
         except Exception:
             return
         self.delete("all")
@@ -331,7 +343,7 @@ class DysonOrbitalBeacon(tk.Canvas):
         core_r = 2.6 + 0.9 * math.sin(rad * 2.0)
         self.create_oval(c - core_r, c - core_r, c + core_r, c + core_r, fill=p.accent_jade, outline="")
         self._deg = (self._deg + (9.0 if self._scanning else 3.8)) % 360.0
-        self._after_id = self.after(30 if self._scanning else 42, self._tick)
+        self._after_id = self.after(26 if self._scanning else 38, self._tick)
 
 
 class DysonSunburstWidget(tk.Canvas):
@@ -356,12 +368,23 @@ class DysonSunburstWidget(tk.Canvas):
         self._sweep_progress = 0.0
         self._hover_idx: int | None = None
         self._arc_Bounds: list[tuple[float, float, object]] = []
+        self._sweep_after_id: str | None = None
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
+        self.bind("<Destroy>", self._on_destroy, add="+")
         self._animate_sweep()
 
+    def _on_destroy(self, _event=None) -> None:
+        if self._sweep_after_id is not None:
+            try:
+                self.after_cancel(self._sweep_after_id)
+            except Exception:
+                pass
+            self._sweep_after_id = None
+
     def _animate_sweep(self) -> None:
+        self._sweep_after_id = None
         try:
             if not self.winfo_exists():
                 return
@@ -370,7 +393,7 @@ class DysonSunburstWidget(tk.Canvas):
         self._sweep_progress = min(1.0, self._sweep_progress + 0.11)
         self.draw()
         if self._sweep_progress < 1.0:
-            self.after(30, self._animate_sweep)
+            self._sweep_after_id = self.after(24, self._animate_sweep)
 
     def _angle_to_slice(self, event) -> int | None:
         c = self.size / 2.0
@@ -972,6 +995,9 @@ class SmoothPulseBar(tk.Canvas):
         try:
             if not self.winfo_exists():
                 return
+            if not self.winfo_ismapped():
+                self._after_id = self.after(240, self._tick)
+                return
         except Exception:
             return
         self.delete("all")
@@ -985,7 +1011,7 @@ class SmoothPulseBar(tk.Canvas):
         self.create_rectangle(0, 0, w, h, fill=self.palette.border_subtle, outline="")
         self.create_rectangle(x0, 0, x0 + seg_w, h, fill=self.palette.accent_cyan, outline="")
         self._phase = (self._phase + 0.14) % (2.0 * math.pi)
-        self._after_id = self.after(28, self._tick)
+        self._after_id = self.after(24, self._tick)
 
 
 class CategoryMotionEmblem(tk.Canvas):
@@ -1068,13 +1094,17 @@ class CategoryMotionEmblem(tk.Canvas):
         try:
             if not self.winfo_exists():
                 return
+            if not self.winfo_ismapped():
+                if self.animate_enabled and not self._paused:
+                    self._after_id = self.after(260, self._tick)
+                return
         except Exception:
             return
         if self.animate_enabled and not self._paused:
             step = 0.22 if getattr(self, "_hover_boost", False) else 0.11
             self._phase = (self._phase + step) % (2.0 * math.pi)
             self.draw()
-            self._after_id = self.after(33, self._tick)
+            self._after_id = self.after(28, self._tick)
 
     def draw(self) -> None:
         self.delete("all")
@@ -1566,6 +1596,10 @@ class InteractiveFluidSolarCanvas(tk.Canvas):
         try:
             if not self.winfo_exists():
                 return
+            if not self.winfo_ismapped():
+                if self.mode != "Reduced Motion" and not self._paused:
+                    self._after_id = self.after(260, self._tick)
+                return
         except Exception:
             return
         if self.mode == "Reduced Motion" or self._paused:
@@ -1585,7 +1619,7 @@ class InteractiveFluidSolarCanvas(tk.Canvas):
             pt[1] += pt[3]
 
         self.draw()
-        self._after_id = self.after(32, self._tick)
+        self._after_id = self.after(28, self._tick)
 
     def draw(self) -> None:
         self.delete("all")

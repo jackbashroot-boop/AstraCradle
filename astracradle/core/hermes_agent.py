@@ -24,7 +24,6 @@ import uuid
 
 import psutil
 
-from .advanced_controls import GpuPowerAndFanController
 from .config import AppConfig, ConfigManager
 from .journal import ForensicJournal
 from .models import utc_now_iso
@@ -37,17 +36,19 @@ _WIN_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 from .hermes_catalog import (
-    BUILTIN_FULL_SKILL_SUITE,
-    COMMON_REFERENCE_CARDS,
-    CUSTOM_API_PROVIDERS,
-    FREE_CLOUD_PROVIDERS,
-    HERMES_GPU_MODES,
-    HERMES_PERMISSION_LEVELS,
-    HERMES_PERSONAS,
-    SOP_TEMPLATE_LIBRARY,
-    _KNOWN_GAME_SIGNATURES,
-    _NON_GAME_SYSTEM_PROCS,
+    BUILTIN_FULL_SKILL_SUITE as BUILTIN_FULL_SKILL_SUITE,
+    COMMON_REFERENCE_CARDS as COMMON_REFERENCE_CARDS,
+    CUSTOM_API_PROVIDERS as CUSTOM_API_PROVIDERS,
+    FREE_CLOUD_PROVIDERS as FREE_CLOUD_PROVIDERS,
+    HERMES_GPU_MODES as HERMES_GPU_MODES,
+    HERMES_PERMISSION_LEVELS as HERMES_PERMISSION_LEVELS,
+    HERMES_PERSONAS as HERMES_PERSONAS,
+    SOP_TEMPLATE_LIBRARY as SOP_TEMPLATE_LIBRARY,
+    _KNOWN_GAME_SIGNATURES as _KNOWN_GAME_SIGNATURES,
+    _NON_GAME_SYSTEM_PROCS as _NON_GAME_SYSTEM_PROCS,
 )
+
+_PROVIDER_CATALOG_REEXPORT = (FREE_CLOUD_PROVIDERS, CUSTOM_API_PROVIDERS)
 
 @dataclass
 class HermesHardwareRecommendation:
@@ -98,119 +99,26 @@ class HermesRunResult:
     error: str = ""
 
 
-def _parse_float_safe(val: Any) -> float | None:
-    if isinstance(val, (int, float)) and not isinstance(val, bool):
-        return float(val)
-    if isinstance(val, str):
-        m = re.search(r"[-+]?\d*\.?\d+", val)
-        if m:
-            try:
-                return float(m.group(0))
-            except ValueError:
-                return None
-    return None
+from .hermes_knowledge import (
+    chunk_documentation_text as _chunk_doc_text_helper,
+    extract_version_tags as _extract_version_tags_helper,
+    init_library_db as _init_library_db_helper,
+    simplify_search_keywords as _simplify_keywords_helper,
+    topic_slug as _topic_slug_helper,
+)
+from .hermes_providers import (
+    find_ollama_bin as _find_ollama_bin_helper,
+    model_tag_matches as _model_tag_matches_helper,
+    parse_float_safe as _parse_float_safe,
+    recommend_models_payload as _recommend_models_payload,
+    resolve_provider_spec as _resolve_provider_spec_helper,
+    scan_ollama_disk_manifests as _scan_ollama_disk_manifests_helper,
+)
 
 
 def recommend_hermes_models() -> HermesHardwareRecommendation:
     """Inspects detected GPU VRAM, Apple Unified Memory, and System RAM to pick the optimal local + free cloud models."""
-    sys_name = platform.system()
-    arch = platform.machine().lower()
-    vm = psutil.virtual_memory()
-    ram_gb = round(vm.total / (1024**3), 1)
-    is_apple_silicon = (sys_name == "Darwin" and ("arm" in arch or "aarch64" in arch))
-
-    gpu = GpuTelemetryCollector.collect()
-    gpu_live = GpuPowerAndFanController.probe_live_power_and_fan()
-    gpu_name = (
-        str(gpu.name)
-        if gpu and gpu.available and gpu.name
-        else str(gpu_live.get("name") or ("Apple Silicon Unified GPU" if is_apple_silicon else "Integrated / CPU"))
-    )
-    vram_mb = _parse_float_safe(getattr(gpu, "vram_total_mb", None))
-    vram_gb = round((vram_mb / 1024.0), 1) if vram_mb and vram_mb > 0 else 0.0
-
-    # Apple Silicon shares unified RAM cleanly (~70% available to Metal LLM inference)
-    effective_vram = round(ram_gb * 0.70, 1) if (is_apple_silicon and vram_gb <= 0.0) else vram_gb
-
-    if effective_vram >= 44.0:
-        tier = "Enthusiast / Workstation (48GB+ VRAM)"
-        local_model = "llama3.3:70b"
-        alts = ["llama3.3:70b", "qwen3.6:35b", "qwen3.5:27b"]
-        ctx = 65536
-        viable = True
-        reason = (
-            f"Detected {gpu_name} ({effective_vram:.1f} GB effective VRAM). "
-            "Has full headroom for 70B-class tool calling or ultra-fast 35B MoE at 64K context."
-        )
-    elif effective_vram >= 21.0:
-        tier = "High-End GPU (24GB+ VRAM)"
-        local_model = "qwen3.6:35b"
-        alts = ["qwen3.6:35b", "qwen3.5:27b", "mistral-small:24b"]
-        ctx = 65536
-        viable = True
-        reason = (
-            f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM). "
-            "Qwen3.6 35B-A3B MoE activates only ~3B params per token for cloud-rivaling speed & tool accuracy at 64K context."
-        )
-    elif effective_vram >= 15.0:
-        tier = "Performance GPU (16GB VRAM)"
-        local_model = "qwen3.5:27b"
-        alts = ["qwen3.5:27b", "gpt-oss:20b", "mistral-small:24b", "qwen3:14b"]
-        ctx = 65536
-        viable = True
-        reason = (
-            f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM). "
-            "Qwen3.5 27B (or gpt-oss 20B) fits cleanly with reliable multi-step function calling."
-        )
-    elif effective_vram >= 10.5:
-        tier = "Sweet-Spot Gaming GPU (12GB VRAM)"
-        local_model = "qwen3:14b"
-        alts = ["qwen3:14b", "gemma4:12b", "qwen3.5:9b"]
-        ctx = 32768
-        viable = True
-        reason = (
-            f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM). "
-            "Qwen3 14B (~9.3 GB Q4) leaves headroom for 32K agent context and fast tool execution."
-        )
-    elif effective_vram >= 7.0 or (effective_vram == 0.0 and ram_gb >= 24.0):
-        tier = "Mainstream GPU / High-RAM PC (8GB VRAM)"
-        local_model = "qwen3.5:9b"
-        alts = ["qwen3.5:9b", "qwen3:8b", "gemma4:e4b"]
-        ctx = 32768
-        viable = True
-        reason = (
-            f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM, {ram_gb:.0f} GB RAM). "
-            "Qwen3.5 9B is the strongest 8 GB-class tool-calling model."
-        )
-    else:
-        tier = "Everyday Laptop / Integrated GPU (<8GB VRAM)"
-        local_model = "gemma4:e4b" if ram_gb >= 12.0 else "qwen3.5:4b"
-        alts = ["gemma4:e4b", "qwen3.5:4b"]
-        ctx = 16384
-        viable = ram_gb >= 12.0
-        reason = (
-            f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM, {ram_gb:.0f} GB RAM). "
-            "Gemma 4 E4B / Qwen3.5 4B works offline for light tasks, while Free Cloud API gives full speed & intelligence with zero lag."
-        )
-
-    return HermesHardwareRecommendation(
-        gpu_name=gpu_name,
-        gpu_vram_gb=effective_vram,
-        system_ram_gb=ram_gb,
-        is_apple_silicon=is_apple_silicon,
-        tier_name=tier,
-        recommended_local_model=local_model,
-        local_alternatives=alts,
-        recommended_context_tokens=ctx,
-        local_reason=reason,
-        local_viable=viable,
-        optimal_free_provider="openrouter_free",
-        optimal_free_model="qwen/qwen3-coder:free",
-        free_reason=(
-            "Runs on ANY PC with 0 GB VRAM and zero CPU/GPU slowdown — supports full multi-step tool calling via free API tiers "
-            "(OpenRouter Free, Gemini 2.5 Flash Free, Groq Free, or Nous Portal)."
-        ),
-    )
+    return HermesHardwareRecommendation(**_recommend_models_payload())
 
 
 class HermesAgentManager:
@@ -396,39 +304,7 @@ class HermesAgentManager:
         return gb * 1024 * 1024 * 1024
 
     def _init_library_db(self) -> None:
-        self.library_dir.mkdir(parents=True, exist_ok=True)
-        self.library_items_dir.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.library_db_path) as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS library_items (
-                    item_id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    category TEXT NOT NULL,
-                    source_type TEXT NOT NULL,
-                    source_url TEXT DEFAULT '',
-                    tags TEXT DEFAULT '',
-                    summary TEXT DEFAULT '',
-                    file_path TEXT NOT NULL,
-                    byte_size INTEGER DEFAULT 0,
-                    hits INTEGER DEFAULT 0,
-                    quality_score REAL DEFAULT 1.0,
-                    incorrect INTEGER DEFAULT 0,
-                    pinned INTEGER DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    last_used_at TEXT NOT NULL,
-                    expires_at TEXT DEFAULT ''
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE VIRTUAL TABLE IF NOT EXISTS library_fts
-                USING fts5(item_id UNINDEXED, title, category, tags, summary, body)
-                """
-            )
-            conn.commit()
+        _init_library_db_helper(self.library_db_path, self.library_items_dir)
 
     def seed_builtin_skills_and_library(self, config: AppConfig | None = None) -> dict[str, int]:
         """Seeds the full 18+ skill suite and common reference library items cleanly."""
@@ -756,43 +632,15 @@ class HermesAgentManager:
 
     @staticmethod
     def _extract_version_tags(text: str) -> str:
-        found = re.findall(r"\b(?:python\s*3\.\d+|rust\s*1\.\d+|rocm\s*\d+(?:\.\d+)?|202[4-9])\b", (text or "").lower())
-        norm = [re.sub(r"\s+", "", f) for f in found]
-        seen: list[str] = []
-        for t in norm:
-            if t not in seen:
-                seen.append(t)
-        return " ".join(seen[:6])
+        return _extract_version_tags_helper(text)
 
     @staticmethod
     def _chunk_documentation_text(text: str, *, max_chunk_chars: int = 3600, max_chunks: int = 5) -> list[str]:
-        """Splits fetched doc/code pages along paragraph/section boundaries without cutting mid-line or code block."""
-        lines = [ln.rstrip() for ln in (text or "").splitlines()]
-        chunks: list[str] = []
-        buf: list[str] = []
-        buf_len = 0
-        for ln in lines:
-            if buf_len + len(ln) + 1 > max_chunk_chars and buf:
-                chunk = "\n".join(buf).strip()
-                if chunk:
-                    chunks.append(chunk)
-                    if len(chunks) >= max_chunks:
-                        break
-                buf = [ln]
-                buf_len = len(ln) + 1
-            else:
-                buf.append(ln)
-                buf_len += len(ln) + 1
-        if buf and len(chunks) < max_chunks:
-            tail = "\n".join(buf).strip()
-            if tail:
-                chunks.append(tail)
-        return chunks
+        return _chunk_doc_text_helper(text, max_chunk_chars=max_chunk_chars, max_chunks=max_chunks)
 
     @staticmethod
     def _topic_slug(topic: str) -> str:
-        s = re.sub(r"[^a-z0-9]+", "_", (topic or "").strip().lower()).strip("_")
-        return f"topic_{s[:40]}" if s else "topic_general"
+        return _topic_slug_helper(topic)
 
     def _load_library_topics_raw(self) -> dict[str, dict[str, Any]]:
         self._init_library_db()
@@ -827,17 +675,7 @@ class HermesAgentManager:
 
     @staticmethod
     def _simplify_search_keywords(query: str, max_words: int = 5) -> str:
-        stop = {
-            "a", "an", "and", "are", "as", "at", "be", "best", "by", "can", "completely",
-            "currently", "do", "does", "for", "from", "how", "i", "in", "info", "information",
-            "into", "is", "it", "my", "needed", "now", "of", "on", "or", "save", "section",
-            "tactics", "that", "the", "think", "this", "to", "what", "with", "you", "your",
-        }
-        words = re.findall(r"[A-Za-z0-9_+]+(?:[.-][A-Za-z0-9_+]+)*", query or "")
-        kept = [w for w in words if w.lower() not in stop and len(w) >= 2]
-        if not kept:
-            kept = words
-        return " ".join(kept[:max_words]).strip()
+        return _simplify_keywords_helper(query, max_words=max_words)
 
     def list_library_topics(self) -> list[dict[str, Any]]:
         raw = self._load_library_topics_raw()
@@ -1738,8 +1576,23 @@ class HermesAgentManager:
                 return item
         return None
 
+    @staticmethod
+    def _has_keywords(low_text: str, *terms: str) -> bool:
+        """Whole-word matcher for single tokens (prevents 'clean' matching 'cleaner') and phrase matcher for multi-word terms."""
+        for term in terms:
+            t = (term or "").strip().lower()
+            if not t:
+                continue
+            if " " in t or "_" in t or "-" in t or "/" in t:
+                if t in low_text:
+                    return True
+            else:
+                if re.search(rf"\b{re.escape(t)}\b", low_text):
+                    return True
+        return False
+
     def match_sop_templates(self, query: str, limit: int = 3) -> list[dict[str, Any]]:
-        """Instant keyword + FTS5 scoring across built-in and learned Standard Operating Book templates."""
+        """Instant whole-word keyword + FTS5 scoring across built-in and learned Standard Operating Book templates."""
         low = (query or "").strip().lower()
         if not low:
             return self.list_sop_templates()[:max(1, limit)]
@@ -1749,8 +1602,11 @@ class HermesAgentManager:
             score = 0.0
             kws = [str(k).lower() for k in (sop.get("keywords") or [])]
             for kw in kws:
-                if kw in low:
-                    score += 3.0 if " " in kw or "_" in kw or kw.startswith("#") else 2.0
+                if " " in kw or "_" in kw or kw.startswith("#"):
+                    if kw in low:
+                        score += 3.0
+                elif kw in tokens or re.search(rf"\b{re.escape(kw)}\b", low):
+                    score += 2.0
             title_words = set(re.findall(r"[a-z0-9_]+", str(sop.get("title") or "").lower()))
             score += 1.0 * len(tokens & title_words)
             if sop.get("source") == "learned":
@@ -2318,59 +2174,7 @@ class HermesAgentManager:
             pass
 
     def resolve_provider_spec(self, config: AppConfig) -> dict[str, Any]:
-        local_only = bool(getattr(config, "hermes_local_only", False))
-        mode = "local_gpu" if local_only else str(getattr(config, "hermes_mode", "free_cloud") or "free_cloud")
-        prov = "ollama" if local_only else str(getattr(config, "hermes_provider", "openrouter_free") or "openrouter_free")
-        rec = recommend_hermes_models()
-
-        if mode == "local_gpu" or prov == "ollama":
-            model = str(getattr(config, "hermes_model", "") or "").strip() or rec.recommended_local_model
-            base_url = str(getattr(config, "hermes_base_url", "") or "").strip() or "http://127.0.0.1:11434/v1"
-            if local_only and not (base_url.startswith("http://127.0.0.1") or base_url.startswith("http://localhost")):
-                base_url = "http://127.0.0.1:11434/v1"
-            return {
-                "mode": "local_gpu",
-                "provider": "ollama",
-                "local_only": local_only,
-                "label": f"100% Local-Only GPU ({model} via Ollama)" if local_only else f"Local GPU ({model} via Ollama)",
-                "base_url": base_url.rstrip("/"),
-                "model": model,
-                "env_var": "OLLAMA_API_KEY",
-                "api_style": "openai",
-                "requires_key": False,
-                "context_tokens": int(getattr(config, "hermes_context_tokens", rec.recommended_context_tokens) or rec.recommended_context_tokens),
-            }
-
-        if prov in FREE_CLOUD_PROVIDERS:
-            spec = dict(FREE_CLOUD_PROVIDERS[prov])
-            model = str(getattr(config, "hermes_model", "") or "").strip() or spec["model"]
-            base_url = str(getattr(config, "hermes_base_url", "") or "").strip() or spec["base_url"]
-            return {
-                "mode": "free_cloud",
-                "provider": prov,
-                "label": spec["label"],
-                "base_url": base_url.rstrip("/"),
-                "model": model,
-                "env_var": spec["env_var"],
-                "api_style": spec["api_style"],
-                "requires_key": True,
-                "context_tokens": int(getattr(config, "hermes_context_tokens", 32768) or 32768),
-            }
-
-        spec = dict(CUSTOM_API_PROVIDERS.get(prov, CUSTOM_API_PROVIDERS["custom"]))
-        model = str(getattr(config, "hermes_model", "") or "").strip() or spec["model"]
-        base_url = str(getattr(config, "hermes_base_url", "") or "").strip() or spec["base_url"]
-        return {
-            "mode": "custom_api",
-            "provider": prov,
-            "label": spec["label"],
-            "base_url": base_url.rstrip("/"),
-            "model": model,
-            "env_var": spec["env_var"],
-            "api_style": spec["api_style"],
-            "requires_key": (not base_url.startswith("http://127.0.0.1") and not base_url.startswith("http://localhost")),
-            "context_tokens": int(getattr(config, "hermes_context_tokens", 32768) or 32768),
-        }
+        return _resolve_provider_spec_helper(config, _recommend_models_payload())
 
     def write_config_yaml(self, config: AppConfig) -> Path:
         self.hermes_home.mkdir(parents=True, exist_ok=True)
@@ -2408,87 +2212,15 @@ class HermesAgentManager:
     # ------------------------------------------------------------------
     @staticmethod
     def find_ollama_bin() -> str | None:
-        found = shutil.which("ollama")
-        if found:
-            return found
-        if platform.system() == "Windows":
-            cands = [
-                Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
-                Path(os.environ.get("ProgramFiles", "C:\\Program Files")) / "Ollama" / "ollama.exe",
-            ]
-            for c in cands:
-                if c.exists():
-                    return str(c)
-        elif platform.system() == "Darwin":
-            for c in (Path("/opt/homebrew/bin/ollama"), Path("/usr/local/bin/ollama")):
-                if c.exists():
-                    return str(c)
-        return None
+        return _find_ollama_bin_helper()
 
     @staticmethod
     def _model_tag_matches(candidate: str, existing: list[str]) -> str | None:
-        """Returns the exact installed model tag if `candidate` (e.g. 'qwen3.5:9b') is already present locally."""
-        want = (candidate or "").strip().lower()
-        if not want:
-            return None
-        for prefix in ("registry.ollama.ai/library/", "library/"):
-            if want.startswith(prefix):
-                want = want[len(prefix) :]
-        for raw in existing:
-            cur = (raw or "").strip()
-            low = cur.lower()
-            for prefix in ("registry.ollama.ai/library/", "library/"):
-                if low.startswith(prefix):
-                    low = low[len(prefix) :]
-            if (
-                low == want
-                or low == f"{want}:latest"
-                or (":" not in want and low.split(":", 1)[0] == want)
-                or low.startswith(want + "-")
-                or low.startswith(want + ":")
-            ):
-                return cur
-        return None
+        return _model_tag_matches_helper(candidate, existing)
 
     @staticmethod
     def scan_ollama_disk_manifests() -> list[str]:
-        """Scans Ollama manifest directories on disk so downloaded models are detected even if Ollama isn't running."""
-        roots: list[Path] = []
-        env_models = os.environ.get("OLLAMA_MODELS", "").strip()
-        if env_models:
-            roots.append(Path(env_models).expanduser() / "manifests")
-        roots.extend(
-            [
-                Path.home() / ".ollama" / "models" / "manifests",
-                Path("/var/lib/ollama/models/manifests"),
-                Path("/usr/share/ollama/.ollama/models/manifests"),
-            ]
-        )
-        found: list[str] = []
-        seen: set[str] = set()
-        for root in roots:
-            if not root.exists() or not root.is_dir():
-                continue
-            try:
-                for tag_file in root.rglob("*"):
-                    if not tag_file.is_file():
-                        continue
-                    rel = tag_file.relative_to(root).parts
-                    # Standard layout: <registry>/<namespace>/<model>/<tag>
-                    if len(rel) >= 2:
-                        model_name = rel[-2]
-                        tag_name = rel[-1]
-                        full_tag = f"{model_name}:{tag_name}" if tag_name != "latest" else f"{model_name}:latest"
-                        if rel[0] not in ("registry.ollama.ai",) and len(rel) >= 3:
-                            pass
-                        if len(rel) >= 4 and rel[-3] != "library":
-                            full_tag = f"{rel[-3]}/{full_tag}"
-                        if full_tag not in seen:
-                            seen.add(full_tag)
-                            found.append(full_tag)
-            except Exception:
-                continue
-        return found
+        return _scan_ollama_disk_manifests_helper()
 
     @classmethod
     def find_all_local_ollama_models(cls, base_url: str = "http://127.0.0.1:11434") -> tuple[bool, list[str]]:
@@ -4177,6 +3909,32 @@ class HermesAgentManager:
             {
                 "type": "function",
                 "function": {
+                    "name": "astra_adaptive_storage",
+                    "description": (
+                        "Discover all computer drives, build/manage the zero-risk virtual mesh storage pool "
+                        "(~/.astracradle/mesh_pool), place or mirror files with SHA-256 verification and safety floors, "
+                        "verify mesh integrity, or inspect/apply Desktop vs Laptop smart hardware profiles."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": ["status", "discover", "setup_mesh", "place_file", "verify", "chassis_context", "apply_smart_profile"],
+                            },
+                            "path": {"type": "string", "description": "Source file path for place_file"},
+                            "category": {"type": "string", "enum": ["Models_AI", "Games", "Documents", "Media", "Backups", "Cold_Archive"]},
+                            "move": {"type": "boolean"},
+                            "mirror_copies": {"type": "integer"},
+                            "dry_run": {"type": "boolean"},
+                        },
+                        "required": ["action"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "astra_thermals_and_fans",
                     "description": "Inspect CPU/GPU/NVMe temperatures, Welford thermal SPC drift anomalies, and GPU fan curves (optionally apply a curve).",
                     "parameters": {
@@ -5719,6 +5477,41 @@ class HermesAgentManager:
                     "rocm_multi_gpu": self.detect_rocm_multi_gpu_conflict(),
                 }
 
+            if name == "astra_adaptive_storage":
+                from .adaptive_storage import AdaptiveMeshStorageEngine
+                from .chassis_profiles import ChassisProfileEngine
+
+                act = str(args.get("action") or "status").strip().lower()
+                if act in ("chassis_context", "apply_smart_profile"):
+                    cpe = ChassisProfileEngine(self.cfg_mgr, self.journal)
+                    if act == "apply_smart_profile":
+                        if perm == "read_only":
+                            return {"ok": False, "blocked": True, "error": "Profile change blocked in Read-Only mode."}
+                        return cpe.apply_smart_profile(config, save=True)
+                    return {"ok": True, **cpe.detect_context(config).to_dict()}
+
+                mesh = AdaptiveMeshStorageEngine(self.cfg_mgr, self.journal, rollback_mgr=self.rollback_mgr)
+                if act in ("status", "discover", "setup_mesh"):
+                    drives = mesh.discover_drives()
+                    return mesh.ensure_virtual_mesh_layout(drives)
+                if act == "verify":
+                    return mesh.verify_mesh_integrity()
+                if act == "place_file":
+                    dry = bool(args.get("dry_run", False))
+                    if not dry and perm == "read_only":
+                        return {"ok": False, "blocked": True, "error": "Mesh file placement blocked in Read-Only mode."}
+                    src_p = str(args.get("path") or "").strip()
+                    if not src_p:
+                        return {"ok": False, "error": "Missing source 'path' for place_file."}
+                    return mesh.place_file_safely(
+                        src_p,
+                        category=str(args.get("category") or "Documents"),
+                        move=bool(args.get("move", False)),
+                        mirror_copies=int(args.get("mirror_copies") or 1),
+                        dry_run=dry,
+                    )
+                return mesh.ensure_virtual_mesh_layout()
+
             if name == "astra_screen_and_clipboard":
                 act = str(args.get("action") or "read_display").strip().lower()
                 if act == "clipboard_read":
@@ -6861,10 +6654,11 @@ class HermesAgentManager:
             "astra_knowledge_library",
             "astra_verify_work",
         }
-        if any(w in low for w in ("custom tool", "custom_tool", "forge", "macro", "combine", "automate", "workflow", "template", "playbook", "sop", "standard operating")):
+        _kw = HermesAgentManager._has_keywords
+        if _kw(low, "custom tool", "custom_tool", "forge", "macro", "combine", "automate", "workflow", "template", "playbook", "sop", "standard operating"):
             selected_names.update({"astra_custom_tool_forge", "astra_sop_templates"})
 
-        if any(w in low for w in ("scan", "fix", "autofix", "heal", "cleanup", "ram", "cpu", "gpu", "thermal", "temp", "fan", "probalance", "process", "kill", "startup", "autorun", "rollback", "undo", "dependency", "dependencies", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus")) or re.search(r"\bclean\b", low):
+        if _kw(low, "scan", "fix", "autofix", "heal", "clean", "cleanup", "ram", "cpu", "gpu", "thermal", "thermals", "temp", "fan", "fans", "probalance", "process", "processes", "kill", "startup", "autorun", "autoruns", "rollback", "undo", "dependency", "dependencies", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus", "slow", "bottleneck", "bottlenecks"):
             selected_names.update({
                 "astra_file_guardian", "cron_schedule", "astra_journal_and_crashes",
                 "astra_full_os_autofix", "astra_deep_scan", "astra_fix_safe", "astra_process_lookup", "astra_process_manage",
@@ -6872,22 +6666,22 @@ class HermesAgentManager:
                 "astra_rollback_undo", "astra_dependencies", "astra_pc_usage_summary",
                 "astra_thermals_and_fans", "shell_exec", "sudo_exec",
             })
-        if any(w in low for w in ("audio", "pipewire", "pulseaudio", "display", "monitor", "usb", "bluetooth", "peripheral", "peripherals", "driver", "drivers", "headset", "headphone", "headphones", "earbuds", "speaker", "mic", "controller", "gamepad", "mouse", "keyboard", "stutter", "autosuspend", "battery", "below 20%", "integrate")):
+        if _kw(low, "audio", "pipewire", "pulseaudio", "display", "monitor", "usb", "bluetooth", "peripheral", "peripherals", "driver", "drivers", "headset", "headphone", "headphones", "earbuds", "speaker", "speakers", "mic", "microphone", "controller", "gamepad", "mouse", "keyboard", "stutter", "autosuspend", "battery", "below 20%", "integrate"):
             selected_names.add("astra_av_and_peripherals")
-        if any(w in low for w in ("wifi", "wi-fi", "network", "lan", "subnet", "dns", "internet", "ping", "remote", "phone", "iphone", "android", "watch", "tailscale", "adb", "astrabeam", "sunshine", "tv", "samsung", "lg", "roku", "chromecast", "sinkhole", "astrashield", "adblock", "youtube", "aim", "devices")):
+        if _kw(low, "wifi", "wi-fi", "network", "lan", "subnet", "dns", "internet", "ping", "remote", "phone", "iphone", "android", "watch", "tailscale", "adb", "astrabeam", "sunshine", "tv", "tvs", "samsung", "lg", "roku", "chromecast", "sinkhole", "astrashield", "adblock", "youtube", "aim", "devices", "device"):
             selected_names.update({"astra_wifi_check", "astra_wifi_optimize", "astra_lan_and_sinkhole", "astra_remote_tasks", "astra_services_and_storage"})
-        if any(w in low for w in ("crash", "journal", "audit", "error", "warning", "fail", "service", "systemd", "port", "firewall", "disk", "smart", "ssd", "nvme", "storage", "diagnostic", "update", "updates", "upgrade", "pacman", "apt", "dnf", "flatpak", "firmware")):
-            selected_names.update({"astra_journal_and_crashes", "astra_services_and_storage", "astra_deep_scan", "astra_self_heal_repair", "astra_system_updates", "sudo_exec"})
-        if any(w in low for w in ("screen", "display", "page", "webpage", "web page", "clipboard", "copy", "paste", "ocr", "voice", "speak", "mic", "dictate", "picture", "image", "photo", "screenshot", "video", "clip", "mp4", "mkv", "mov", "webm", "audio", "mp3", "wav", "media", "pdf", "docx", "xlsx", "pptx")):
+        if _kw(low, "crash", "crashes", "journal", "audit", "error", "errors", "warning", "warnings", "fail", "failed", "service", "services", "systemd", "port", "ports", "firewall", "disk", "disks", "smart", "ssd", "nvme", "storage", "mesh", "drive", "drives", "desktop", "laptop", "chassis", "diagnostic", "diagnostics", "update", "updates", "upgrade", "pacman", "apt", "dnf", "flatpak", "firmware"):
+            selected_names.update({"astra_journal_and_crashes", "astra_services_and_storage", "astra_adaptive_storage", "astra_deep_scan", "astra_self_heal_repair", "astra_system_updates", "sudo_exec"})
+        if _kw(low, "screen", "display", "page", "webpage", "web page", "clipboard", "copy", "paste", "ocr", "voice", "speak", "mic", "dictate", "picture", "image", "photo", "screenshot", "video", "clip", "mp4", "mkv", "mov", "webm", "audio", "mp3", "wav", "media", "pdf", "docx", "xlsx", "pptx"):
             selected_names.update({"astra_screen_and_clipboard", "astra_voice_io", "astra_inspect_media", "web_fetch"})
-        _os_pkg_update_prompt = any(w in low for w in ("os package", "flatpak", "firmware", "pacman", "apt", "dnf", "update my pc", "update pc", "update system", "pending os", "system updates")) and not re.search(r"\b(?:astra|astracradle|git|code|repo|source)\b", low)
-        if re.search(r"\b(?:astra|astracradle)\b", low) or any(w in low for w in ("code", "file", "edit", "write", "read", "grep", "search", "changes", "improve", "review", "feature", "build", "test", "patch", "script", "python", "shell", "command", "terminal", "sudo", "git", "github", "push", "pull", "backup", "tool", "macro", "combine", "automate", "workflow", "template", "playbook", "sop")) or ("update" in low and not _os_pkg_update_prompt):
+        _os_pkg_update_prompt = _kw(low, "os package", "flatpak", "firmware", "pacman", "apt", "dnf", "update my pc", "update pc", "update system", "pending os", "system updates") and not re.search(r"\b(?:astra|astracradle|git|code|repo|source)\b", low)
+        if re.search(r"\b(?:astra|astracradle)\b", low) or _kw(low, "code", "file", "files", "edit", "write", "read", "grep", "search", "changes", "improve", "review", "feature", "build", "test", "tests", "patch", "script", "python", "shell", "command", "commands", "terminal", "sudo", "git", "github", "push", "pull", "backup", "tool", "tools", "macro", "combine", "automate", "workflow", "template", "playbook", "sop") or (_kw(low, "update", "updates") and not _os_pkg_update_prompt):
             selected_names.update({
                 "file_read", "file_write", "file_edit", "list_dir", "grep_search",
                 "astra_dev_self_build", "astra_git_sync", "astra_journal_and_crashes",
                 "astra_pc_usage_summary", "shell_exec", "sudo_exec", "astra_rollback_undo",
             })
-        if any(w in low for w in ("learned", "usage", "apps", "games", "summary", "summarize", "web", "online", "docs", "research", "research now", "topic", "topics", "library", "harvest", "url", "skill", "memory", "remember", "cron", "schedule", "overnight", "1am", "1 am", "subagent", "sub-agent", "fish", "zsh", "bash", "from now on", "instead of", "prefer", "adapt", "always use", "standing rule")):
+        if _kw(low, "learned", "usage", "app", "apps", "game", "games", "summary", "summarize", "web", "online", "docs", "research", "research now", "topic", "topics", "library", "harvest", "url", "skill", "skills", "memory", "remember", "cron", "schedule", "overnight", "1am", "1 am", "subagent", "sub-agent", "fish", "zsh", "bash", "from now on", "instead of", "prefer", "adapt", "always use", "standing rule"):
             selected_names.update({
                 "astra_knowledge_library", "astra_adapt_preferences", "astra_pc_usage_summary", "web_search", "web_fetch", "memory_read", "memory_save", "memory_search",
                 "skill_save", "skill_install_from_url", "cron_schedule", "delegate_subagent",
@@ -8493,10 +8287,16 @@ class HermesAgentManager:
                     low_p = effective_prompt.lower()
                     seen_auto: set[str] = set()
 
-                    def _add_auto(tid: str, fn_name: str, fn_args: dict[str, Any]) -> None:
-                        if fn_name not in seen_auto:
-                            seen_auto.add(fn_name)
-                            auto_calls.append({"id": tid, "function": {"name": fn_name, "arguments": fn_args}})
+                    def _add_auto(
+                        tid: str,
+                        fn_name: str,
+                        fn_args: dict[str, Any],
+                        _seen: set[str] = seen_auto,
+                        _calls: list[dict[str, Any]] = auto_calls,
+                    ) -> None:
+                        if fn_name not in _seen:
+                            _seen.add(fn_name)
+                            _calls.append({"id": tid, "function": {"name": fn_name, "arguments": fn_args}})
 
                     if "astra_dev_self_build" in low_p or re.search(r"\b(?:astra|astracradle)\b", low_p) or any(k in low_p for k in ("codebase", "architecture", "improve astra")):
                         _add_auto("auto_inspect", "astra_dev_self_build", {"action": "inspect"})
@@ -8537,6 +8337,8 @@ class HermesAgentManager:
                         _add_auto("auto_prefetch", "astra_knowledge_library", {"action": "prefetch"})
                     if any(k in low_p for k in ("smart health", "failed systemd", "listening ports", "disk usage")):
                         _add_auto("auto_svc", "astra_services_and_storage", {})
+                    if any(k in low_p for k in ("mesh storage", "pool drives", "adaptive storage", "desktop vs laptop", "chassis profile")):
+                        _add_auto("auto_mesh", "astra_adaptive_storage", {"action": "chassis_context" if "chassis" in low_p or "laptop" in low_p or "desktop" in low_p else "setup_mesh"})
                     if any(k in low_p for k in ("bluetooth", "battery percentage", "below 20%", "peripheral", "driver", "integrate")):
                         if "driver" in low_p or "peripheral" in low_p or "integrate" in low_p:
                             _add_auto("auto_bt_drv", "astra_av_and_peripherals", {"action": "discover_drivers"})

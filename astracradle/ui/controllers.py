@@ -88,8 +88,42 @@ class RecentChangesTracker:
         return list(self._items)
 
 
+class SessionTimelineTracker:
+    """Compact live session timeline of before/after changes, profile switches, and diagnostics."""
+
+    def __init__(self, max_events: int = 80) -> None:
+        self._events: list[dict[str, Any]] = []
+        self._max_events = max(10, int(max_events))
+
+    def record(
+        self,
+        category: str,
+        title: str,
+        *,
+        before: str = "",
+        after: str = "",
+        detail: str = "",
+    ) -> dict[str, Any]:
+        from datetime import datetime, timezone
+
+        ev = {
+            "ts": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
+            "category": str(category or "system"),
+            "title": str(title),
+            "before": str(before or ""),
+            "after": str(after or ""),
+            "detail": str(detail or ""),
+        }
+        self._events.insert(0, ev)
+        del self._events[self._max_events :]
+        return ev
+
+    def events(self, limit: int = 40) -> list[dict[str, Any]]:
+        return list(self._events[: max(1, int(limit))])
+
+
 def build_default_palette_commands(app: AstraCradleApp) -> list[PaletteCommand]:
-    """Builds searchable quick commands for the Ctrl+K Command Palette."""
+    """Builds searchable static + live dynamic commands for the Ctrl+K Command Palette."""
     cmds: list[PaletteCommand] = [
         PaletteCommand(
             "nav:dashboard",
@@ -182,7 +216,75 @@ def build_default_palette_commands(app: AstraCradleApp) -> list[PaletteCommand]:
             "Safety",
             lambda: app.undo_latest_change(),
         ),
+        PaletteCommand(
+            "action:chassis_smart_profile",
+            "Apply Smart Desktop / Laptop Profile",
+            "Auto-detect chassis, AC/battery & gaming peripherals and tune safely",
+            "Hardware",
+            lambda: app.on_apply_smart_chassis_profile(),
+        ),
+        PaletteCommand(
+            "action:adaptive_mesh_setup",
+            "Adaptive Mesh Storage: Scan & Sync Virtual Pool",
+            "Unify physical drives non-destructively into ~/.astracradle/mesh_pool",
+            "Storage",
+            lambda: app.on_sync_adaptive_mesh(),
+        ),
+        PaletteCommand(
+            "action:export_support_bundle",
+            "Export Redacted Support & Diagnostics Bundle (.zip)",
+            "Save sanitized config, forensic logs, peripheral & storage diagnostics",
+            "Diagnostics",
+            lambda: app.on_export_support_bundle(),
+        ),
+        PaletteCommand(
+            "action:session_timeline",
+            "Open Session Timeline Drawer",
+            "Inspect chronological before/after changes made in this session",
+            "Safety",
+            lambda: app.open_session_timeline_drawer(),
+        ),
     ]
+
+    # Dynamic live Bluetooth devices
+    try:
+        lan_shield = getattr(getattr(app, "peripheral_drivers", None), "lan_tv_shield", None)
+        if lan_shield is not None:
+            for dev in lan_shield.scan_bluetooth_devices()[:6]:
+                mac = str(getattr(dev, "mac", "") or "").strip()
+                nm = str(getattr(dev, "name", "") or mac).strip()
+                if mac:
+                    cmds.append(
+                        PaletteCommand(
+                            f"bt:{mac}",
+                            f"Bluetooth: Integrate {nm}",
+                            f"Connect & apply saved PipeWire/PulseAudio profile ({mac})",
+                            "Live Devices",
+                            lambda m=mac: (app.switch_nav("peripherals"), app.peripheral_drivers.integrate_device_natively(m)),
+                        )
+                    )
+    except Exception:
+        pass
+
+    # Dynamic recent Stephen AI sessions
+    try:
+        hm = getattr(app, "hermes_mgr", None)
+        if hm is not None:
+            for sess in hm.list_sessions(limit=5):
+                sid = str(sess.get("session_id") or "").strip()
+                stitle = str(sess.get("title") or sid).strip()
+                if sid:
+                    cmds.append(
+                        PaletteCommand(
+                            f"sess:{sid}",
+                            f"Stephen Session: {stitle[:44]}",
+                            "Jump straight back into this AI session",
+                            "AI Sessions",
+                            lambda s=sid: app.open_hermes_session(s),
+                        )
+                    )
+    except Exception:
+        pass
     return cmds
 
 

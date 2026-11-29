@@ -91,12 +91,12 @@ class AstraBeamViewerWindow(ctk.CTkToplevel):
                     ch = max(200, self.canvas.winfo_height())
                     im.thumbnail((cw, ch))
 
-                    def _paint(frame_img=im, rtt=self.client.last_rtt_ms) -> None:
+                    def _paint(frame_img=im, rtt=self.client.last_rtt_ms, w=cw, h=ch) -> None:
                         if self._stop or not self.winfo_exists():
                             return
                         self._photo = ImageTk.PhotoImage(frame_img, master=self.canvas)
                         self.canvas.delete("all")
-                        self.canvas.create_image(cw // 2, ch // 2, image=self._photo, anchor="center")
+                        self.canvas.create_image(w // 2, h // 2, image=self._photo, anchor="center")
                         self.status_lbl.configure(text=f"Encrypted Live · {self.client.base_url} · {rtt:.1f} ms RTT")
 
                     self.after(0, _paint)

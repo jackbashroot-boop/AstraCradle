@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -367,33 +369,126 @@ def _render_chat_bubbles(
             if ts:
                 ctk.CTkLabel(top, text=ts, font=meta_font, text_color=p.text_muted, anchor="e").pack(side="right")
 
+            raw_msg_text = _clean_bubble_markdown(str(m.get("content") or ""))
             body_lbl = ctk.CTkLabel(
                 bubble,
-                text=_clean_bubble_markdown(str(m.get("content") or "")),
+                text=raw_msg_text,
                 font=msg_font,
                 text_color=p.text_primary,
                 anchor="w",
                 justify="left",
                 wraplength=safe_wrap,
             )
-            body_lbl.pack(anchor="w", fill="x", padx=14, pady=(0, 10))
+            body_lbl.pack(anchor="w", fill="x", padx=14, pady=(0, 8))
             wrappable_labels.append((body_lbl, 185 if is_user else 155))
 
-            trace_str = _format_tool_trace(str(m.get("tool_trace") or ""))
+            if not is_user and raw_msg_text:
+                chips_bar = ctk.CTkFrame(bubble, fg_color="transparent")
+                chips_bar.pack(fill="x", padx=12, pady=(0, 6))
+
+                def _copy_bubble(txt=raw_msg_text, w=bubble) -> None:
+                    try:
+                        w.clipboard_clear()
+                        w.clipboard_append(txt)
+                        w.update()
+                    except Exception:
+                        pass
+
+                ctk.CTkButton(
+                    chips_bar,
+                    text="📋 Copy",
+                    width=66,
+                    height=22,
+                    corner_radius=6,
+                    fg_color=p.bg_elevated,
+                    hover_color=p.border_strong,
+                    text_color=p.text_secondary,
+                    font=meta_font,
+                    command=_copy_bubble,
+                ).pack(side="left", padx=(0, 6))
+
+                cmd_hits: list[str] = []
+                for blk in re.findall(r"```(?:bash|sh|fish|zsh)?\s*\n([^\n`]{3,110})", str(m.get("content") or "")):
+                    c_line = blk.strip().splitlines()[0].strip()
+                    if c_line and c_line not in cmd_hits:
+                        cmd_hits.append(c_line)
+                for c_line in cmd_hits[:2]:
+                    def _inspect_cmd(cmd=c_line, w=bubble) -> None:
+                        try:
+                            w.clipboard_clear()
+                            w.clipboard_append(cmd)
+                            w.update()
+                        except Exception:
+                            pass
+                    ctk.CTkButton(
+                        chips_bar,
+                        text=f"⌘ Copy Cmd: {c_line[:28]}{'…' if len(c_line) > 28 else ''}",
+                        height=22,
+                        corner_radius=6,
+                        fg_color=p.bg_elevated,
+                        hover_color=p.accent_cyan,
+                        text_color=p.accent_cyan,
+                        font=meta_font,
+                        command=_inspect_cmd,
+                    ).pack(side="left", padx=(0, 6))
+
+            raw_trace = str(m.get("tool_trace") or "").strip()
+            trace_str = _format_tool_trace(raw_trace)
             if trace_str:
                 tbar = ctk.CTkFrame(bubble, fg_color=p.bg_elevated, corner_radius=7)
                 tbar.pack(fill="x", padx=12, pady=(0, 8))
-                tlbl = ctk.CTkLabel(
-                    tbar,
-                    text=f"Tools Run: {trace_str}",
-                    font=meta_font,
-                    text_color=p.text_secondary,
-                    anchor="w",
-                    justify="left",
-                    wraplength=max(220, safe_wrap - 28),
-                )
-                tlbl.pack(anchor="w", fill="x", padx=10, pady=5)
-                wrappable_labels.append((tlbl, 195))
+                pills_row = ctk.CTkFrame(tbar, fg_color="transparent")
+                pills_row.pack(fill="x", padx=8, pady=5)
+                ctk.CTkLabel(pills_row, text="Tools Run:", font=meta_font, text_color=p.text_muted).pack(side="left", padx=(2, 6))
+                parsed_entries: list[dict[str, Any]] = []
+                try:
+                    loaded = json.loads(raw_trace)
+                    if isinstance(loaded, list):
+                        parsed_entries = [e for e in loaded if isinstance(e, dict)]
+                except Exception:
+                    parsed_entries = []
+                if parsed_entries:
+                    for entry in parsed_entries[:8]:
+                        tname = str(entry.get("tool") or entry.get("name") or "tool")
+                        ok_flag = entry.get("ok", True)
+                        icon = "✓" if ok_flag else "!"
+                        col = p.accent_jade if ok_flag else p.accent_coral
+
+                        def _open_tool_modal(e_data=entry, title=tname, w=bubble) -> None:
+                            top_m = ctk.CTkToplevel(w)
+                            top_m.title(f"Tool Inspection — {title}")
+                            top_m.geometry("580x420")
+                            top_m.configure(fg_color=p.bg_canvas)
+                            box = ctk.CTkTextbox(top_m, font=f.get("mono", meta_font), fg_color=p.bg_card, text_color=p.text_primary)
+                            box.pack(fill="both", expand=True, padx=12, pady=12)
+                            box.insert("1.0", json.dumps(e_data, indent=2, default=str))
+                            box.configure(state="disabled")
+
+                        ctk.CTkButton(
+                            pills_row,
+                            text=f"{icon} {tname}",
+                            height=22,
+                            width=24,
+                            corner_radius=10,
+                            fg_color=p.bg_card,
+                            border_width=1,
+                            border_color=col,
+                            text_color=col,
+                            font=meta_font,
+                            command=_open_tool_modal,
+                        ).pack(side="left", padx=(0, 5))
+                else:
+                    tlbl = ctk.CTkLabel(
+                        pills_row,
+                        text=trace_str,
+                        font=meta_font,
+                        text_color=p.text_secondary,
+                        anchor="w",
+                        justify="left",
+                        wraplength=max(220, safe_wrap - 80),
+                    )
+                    tlbl.pack(anchor="w", fill="x", side="left")
+                    wrappable_labels.append((tlbl, 220))
 
     if thinking_text:
         tcard = ctk.CTkFrame(
@@ -1034,7 +1129,14 @@ def _build_chat_workspace(
         )
         _schedule_hermes_rerender()
 
-    ctk.CTkButton(row_a, text="+ New Chat", width=96, height=28, fg_color=p.bg_card, command=_new_session).pack(side="left", padx=(0, 6))
+    def _new_topic() -> None:
+        sid = f"topic_{int(time.time())}"
+        app._hermes_session_id = sid
+        app.show_toast("Started clean New Topic (zero prior-topic bleed).")
+        _schedule_hermes_rerender()
+
+    ctk.CTkButton(row_a, text="+ New Chat", width=92, height=28, fg_color=p.bg_card, command=_new_session).pack(side="left", padx=(0, 6))
+    ctk.CTkButton(row_a, text="✦ New Topic", width=96, height=28, fg_color=p.bg_elevated, text_color=p.accent_cyan, command=_new_topic).pack(side="left", padx=(0, 6))
     ctk.CTkButton(
         row_a,
         text="🗑 Delete Chat",
@@ -1341,8 +1443,8 @@ def _build_chat_workspace(
 
     ctk.CTkButton(
         in_row,
-        text="🎤",
-        width=40,
+        text="🎤 Voice",
+        width=74,
         height=40,
         fg_color=p.bg_card,
         font=f["small_bold"],
@@ -1365,12 +1467,15 @@ def _build_chat_workspace(
             ev.set()
             app.show_toast("Stopping AI generation...", important=False)
 
+    is_generating_now = bool(getattr(app, "_hermes_cancel_event", None) is not None and not getattr(getattr(app, "_hermes_cancel_event", None), "is_set", lambda: True)())
     stop_btn = ctk.CTkButton(
         in_row,
         text="⏹ Stop",
-        width=76,
+        width=78,
         height=38,
-        fg_color=p.bg_card,
+        fg_color=p.accent_coral if is_generating_now else p.bg_card,
+        text_color="#1A0A0D" if is_generating_now else p.text_muted,
+        state="normal" if is_generating_now else "disabled",
         font=f["small_bold"],
         command=_stop_generation,
     )
@@ -1412,6 +1517,10 @@ def _build_chat_workspace(
         app._hermes_live_error_session = ""
         cancel_ev = threading.Event()
         app._hermes_cancel_event = cancel_ev
+        try:
+            stop_btn.configure(state="normal", fg_color=p.accent_coral, text_color="#1A0A0D")
+        except Exception:
+            pass
         _reload_chat(thinking=init_thinking, use_cache=True)
         _tick_live_indicator()
 
@@ -1471,6 +1580,10 @@ def _build_chat_workspace(
                 if int(getattr(app, "_hermes_active_req_id", 0) or 0) != req_id:
                     return
                 app._hermes_cancel_event = None
+                try:
+                    stop_btn.configure(state="disabled", fg_color=p.bg_card, text_color=p.text_muted)
+                except Exception:
+                    pass
                 app._hermes_live_thinking = ""
                 app._hermes_live_started_at = 0.0
                 app._hermes_status_cache = hm.get_status(cfg)

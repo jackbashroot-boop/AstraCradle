@@ -474,7 +474,99 @@ class PeripheralDriverIntegrator:
             "matches": [m.to_dict() for m in matches],
             "missing_packages": sorted({p for m in matches for p in m.missing_packages}),
             "missing_modules": sorted({mod for m in matches for mod in m.missing_modules}),
+            "hid_inputs": self.probe_hid_inputs(),
         }
+
+    @staticmethod
+    def detect_codec_label(profile: str) -> str:
+        """Maps a PipeWire/PulseAudio bluez_card profile string into a crisp human codec badge."""
+        low = (profile or "").strip().lower()
+        if not low:
+            return ""
+        if "ldac" in low:
+            return "LDAC Hi-Res"
+        if "aptx_hd" in low or "aptx-hd" in low:
+            return "aptX HD"
+        if "aptx_ll" in low or "aptx-ll" in low:
+            return "aptX Low-Latency"
+        if "aptx" in low:
+            return "aptX"
+        if "aac" in low:
+            return "AAC"
+        if "msbc" in low:
+            return "mSBC Headset"
+        if "sbc_xq" in low or "sbc-xq" in low:
+            return "SBC-XQ"
+        if "sbc" in low:
+            return "SBC"
+        if "cvsd" in low:
+            return "CVSD Headset"
+        if "headset" in low or "handsfree" in low:
+            return "HFP Headset Mic"
+        if "a2dp" in low:
+            return "A2DP Hi-Fi"
+        return low
+
+    @staticmethod
+    def check_firmware_updates() -> list[dict[str, str]]:
+        """Safely queries fwupdmgr for pending peripheral/dock/NVMe firmware updates."""
+        from .runtime_utils import run_command
+
+        if platform.system() != "Linux" or not shutil.which("fwupdmgr"):
+            return []
+        res = run_command(["fwupdmgr", "get-updates", "--json"], timeout=5.0, c_locale=True)
+        out: list[dict[str, str]] = []
+        if res.ok and res.stdout.strip():
+            try:
+                data = json.loads(res.stdout)
+                for dev in data.get("Devices", [])[:10]:
+                    rels = dev.get("Releases") or []
+                    if rels:
+                        out.append(
+                            {
+                                "device": str(dev.get("Name") or "Firmware Device"),
+                                "current_version": str(dev.get("Version") or "?"),
+                                "available_version": str(rels[0].get("Version") or "?"),
+                                "summary": str(rels[0].get("Summary") or "")[:120],
+                            }
+                        )
+                return out
+            except Exception:
+                pass
+        # Text fallback if --json isn't supported on older fwupd
+        res_txt = run_command(["fwupdmgr", "get-updates"], timeout=5.0, c_locale=True)
+        for ln in (res_txt.stdout or "").splitlines():
+            if "new version" in ln.lower() or "upgrade" in ln.lower():
+                out.append({"device": ln.strip()[:80], "current_version": "", "available_version": "", "summary": ""})
+        return out[:8]
+
+    @staticmethod
+    def probe_hid_inputs() -> list[dict[str, Any]]:
+        """Non-blocking probe of active joysticks/gamepads & HID input devices (/sys/class/input)."""
+        inputs: list[dict[str, Any]] = []
+        if platform.system() != "Linux":
+            return inputs
+        inp_root = Path("/sys/class/input")
+        if not inp_root.exists():
+            return inputs
+        seen_names: set[str] = set()
+        for js in sorted(inp_root.glob("js*"))[:8]:
+            name_p = js / "device" / "name"
+            nm = name_p.read_text(encoding="utf-8", errors="ignore").strip() if name_p.exists() else js.name
+            if nm and nm not in seen_names:
+                seen_names.add(nm)
+                inputs.append({"node": f"/dev/input/{js.name}", "name": nm, "kind": "gamepad", "ready": Path(f"/dev/input/{js.name}").exists()})
+        for ev in sorted(inp_root.glob("event*"))[:24]:
+            name_p = ev / "device" / "name"
+            if not name_p.exists():
+                continue
+            nm = name_p.read_text(encoding="utf-8", errors="ignore").strip()
+            low = nm.lower()
+            if nm and nm not in seen_names and any(k in low for k in ("xbox", "dualsense", "dualshock", "controller", "gamepad", "mouse", "keyboard", "headset")):
+                seen_names.add(nm)
+                kind = "gamepad" if any(k in low for k in ("xbox", "dualsense", "dualshock", "controller", "gamepad")) else "hid"
+                inputs.append({"node": f"/dev/input/{ev.name}", "name": nm, "kind": kind, "ready": True})
+        return inputs[:12]
 
     def set_bluetooth_audio_profile(self, mac: str, profile: str = "", set_default_sink: bool = True) -> tuple[bool, str]:
         """Switches a Bluetooth audio device's PipeWire/PulseAudio profile (e.g. a2dp-sink vs headset-head-unit)."""

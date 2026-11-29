@@ -147,7 +147,7 @@ from .modals import (
     UninstallDialog,
     YesNoActionDialog,
 )
-from .controllers import CommandPaletteModal, LazyPageRegistry, RecentChangesTracker
+from .controllers import CommandPaletteModal, LazyPageRegistry, RecentChangesTracker, SessionTimelineTracker
 from .pages.command_vault import render_command_vault_page
 from .pages.custom_rules_benchmarks import render_benchmarks_section, render_custom_rules_section
 from .pages.dashboard_snapshot import (
@@ -323,6 +323,7 @@ class AstraCradleApp(ctk.CTk):
 
         self.task_runner = TaskRunner(max_workers=4, journal=self.journal)
         self.recent_changes = RecentChangesTracker()
+        self.session_timeline = SessionTimelineTracker()
         self.lazy_pages = LazyPageRegistry()
         self.peripheral_drivers = PeripheralDriverIntegrator(
             self.cfg_mgr, self.journal, lan_tv_shield=self.lan_tv_shield, usb_guard=self.usb_guard
@@ -783,6 +784,8 @@ class AstraCradleApp(ctk.CTk):
         self.bind("<Control-Alt-s>", lambda _e: self.on_fix_everything_safe())
         self.bind("<Control-Alt-w>", lambda _e: self._on_quick_wifi_optimize_from_widget())
         self.bind("<Control-Shift-B>", lambda _e: self.switch_nav("remote_beam"))
+        self.bind("<Unmap>", lambda _e: self._set_animations_paused(True) if _e.widget is self else None, add="+")
+        self.bind("<Map>", lambda _e: self._set_animations_paused(False) if _e.widget is self else None, add="+")
         nav_keys = (
             "dashboard",
             "playbook",
@@ -1699,6 +1702,36 @@ class AstraCradleApp(ctk.CTk):
             "Open Command Palette (Ctrl+K) to jump to any page, integrate peripherals, switch Bash/Fish, or Undo.",
             p,
         )
+
+        self.timeline_btn = ctk.CTkButton(
+            self.topbar,
+            text="⏱ Timeline",
+            width=82,
+            height=26,
+            fg_color=p.bg_elevated,
+            hover_color=p.bg_card,
+            border_width=1,
+            border_color=p.border_subtle,
+            text_color=p.text_primary,
+            font=self.fonts["caption"],
+            command=self.open_session_timeline_drawer,
+        )
+        self.timeline_btn.pack(side="right", padx=3)
+
+        self.support_zip_btn = ctk.CTkButton(
+            self.topbar,
+            text="📦 Support .zip",
+            width=96,
+            height=26,
+            fg_color=p.bg_elevated,
+            hover_color=p.bg_card,
+            border_width=1,
+            border_color=p.border_subtle,
+            text_color=p.accent_brass,
+            font=self.fonts["caption"],
+            command=self.on_export_support_bundle,
+        )
+        self.support_zip_btn.pack(side="right", padx=3)
 
         self.recent_undo_btn = ctk.CTkButton(
             self.topbar,
@@ -6304,6 +6337,8 @@ class AstraCradleApp(ctk.CTk):
     ) -> None:
         if hasattr(self, "recent_changes"):
             self.recent_changes.record(title, summary, undo_cb=undo_cb, rollback_entry_id=rollback_entry_id)
+        if hasattr(self, "session_timeline"):
+            self.session_timeline.record("change", title, detail=summary)
         if hasattr(self, "recent_undo_btn") and self.recent_undo_btn.winfo_exists():
             self.recent_undo_btn.configure(text=f"↺ Undo: {title[:18]}")
             self.recent_undo_btn.pack(side="right", padx=4)
@@ -6400,6 +6435,135 @@ class AstraCradleApp(ctk.CTk):
         from .pages.hermes_page import open_quick_assistant_modal
 
         open_quick_assistant_modal(self)
+
+    def open_hermes_session(self, session_id: str) -> None:
+        self._hermes_session_id = str(session_id or "default")
+        self.switch_nav("hermes")
+
+    def on_apply_smart_chassis_profile(self) -> None:
+        from ..core.chassis_profiles import ChassisProfileEngine
+
+        cpe = ChassisProfileEngine(self.cfg_mgr, self.journal)
+        before_prof = str(getattr(self.config_obj, "active_profile", "Balanced Daily") or "Balanced Daily")
+        bt_devs = []
+        try:
+            bt_devs = list(getattr(self, "_latest_bt_devices", None) or self.lan_tv_shield.scan_bluetooth_devices())
+        except Exception:
+            bt_devs = []
+        res = cpe.apply_smart_profile(self.config_obj, bt_devices=bt_devs, save=True)
+        ctx = dict(res.get("context") or {})
+        after_prof = str(res.get("active_profile") or before_prof)
+        if hasattr(self, "session_timeline"):
+            self.session_timeline.record(
+                "chassis",
+                f"Smart Profile ({str(ctx.get('form_factor') or 'system').title()})",
+                before=before_prof,
+                after=after_prof,
+                detail=str(ctx.get("reason") or ""),
+            )
+        if res.get("changed"):
+            self.record_recent_change(
+                f"Profile -> {after_prof}",
+                str(ctx.get("reason") or ""),
+                undo_cb=lambda prev=before_prof: self.config_obj.apply_profile(prev),
+            )
+        self.show_toast(
+            f"Chassis ({str(ctx.get('form_factor') or 'pc').title()} / {str(ctx.get('power_source') or 'ac').upper()}): {after_prof}"
+        )
+
+    def on_sync_adaptive_mesh(self) -> None:
+        from ..core.adaptive_storage import AdaptiveMeshStorageEngine
+
+        mesh = AdaptiveMeshStorageEngine(self.cfg_mgr, self.journal, rollback_mgr=self.rollback_mgr)
+        res = mesh.ensure_virtual_mesh_layout()
+        if hasattr(self, "session_timeline"):
+            self.session_timeline.record(
+                "storage",
+                "Adaptive Mesh Storage Sync",
+                after=f"{res.get('drive_count', 0)} drives · {res.get('free_gb', 0)} GB free",
+                detail=str(res.get("mesh_root") or ""),
+            )
+        self.show_toast(
+            f"Mesh Pool ready ({res.get('drive_count', 0)} drive(s), {res.get('free_gb', 0)} GB free): {res.get('mesh_root', '')}"
+        )
+
+    def on_export_support_bundle(self) -> None:
+        from ..core.adaptive_storage import AdaptiveMeshStorageEngine
+        from ..core.chassis_profiles import ChassisProfileEngine
+        from ..core.support_bundle import SupportBundleExporter
+
+        cpe = ChassisProfileEngine(self.cfg_mgr, self.journal)
+        mesh = AdaptiveMeshStorageEngine(self.cfg_mgr, self.journal, rollback_mgr=self.rollback_mgr)
+        periph_rep = dict(getattr(self, "_latest_driver_report", None) or {})
+        exp = SupportBundleExporter(self.cfg_mgr, self.journal)
+        res = exp.export_redacted_bundle(
+            peripheral_report=periph_rep,
+            mesh_report=mesh.ensure_virtual_mesh_layout(),
+            chassis_context=cpe.detect_context(self.config_obj).to_dict(),
+        )
+        bpath = str(res.get("bundle_path") or "")
+        if hasattr(self, "session_timeline"):
+            self.session_timeline.record(
+                "diagnostics",
+                "Exported Redacted Support Bundle",
+                after=Path(bpath).name,
+                detail=f"{len(res.get('files') or [])} files packaged (keys & tokens redacted)",
+            )
+        self.show_toast(f"Redacted Support Bundle saved: {bpath}")
+
+    def open_session_timeline_drawer(self) -> None:
+        p = self.palette
+        f = self.fonts
+        win = ctk.CTkToplevel(self)
+        win.title("AstraCradle — Session Timeline (Before / After)")
+        win.geometry("680x460")
+        win.configure(fg_color=p.bg_canvas)
+        win.transient(self)
+
+        ctk.CTkLabel(
+            win,
+            text="Live Session Timeline — Chronological Before / After State Changes",
+            font=f["section"],
+            text_color=p.accent_cyan,
+        ).pack(anchor="w", padx=16, pady=(14, 6))
+
+        scroll = ctk.CTkScrollableFrame(win, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle)
+        scroll.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+
+        events = self.session_timeline.events(40) if hasattr(self, "session_timeline") else []
+        if not events:
+            ctk.CTkLabel(
+                scroll,
+                text="No session state changes recorded yet in this run. Auto-tuning, mesh storage sync, and AI tool actions appear here.",
+                font=f["small"],
+                text_color=p.text_muted,
+                wraplength=600,
+                justify="left",
+            ).pack(anchor="w", padx=12, pady=12)
+            return
+
+        for ev in events:
+            card = ctk.CTkFrame(scroll, fg_color=p.bg_elevated, corner_radius=8)
+            card.pack(fill="x", padx=8, pady=4)
+            diff_txt = ""
+            if ev.get("before") or ev.get("after"):
+                diff_txt = f"  |  {ev.get('before') or '—'}  →  {ev.get('after') or '—'}"
+            ctk.CTkLabel(
+                card,
+                text=f"[{ev.get('ts')}] [{ev.get('category', '').upper()}] {ev.get('title')}{diff_txt}",
+                font=f["small_bold"],
+                text_color=p.text_primary,
+                anchor="w",
+            ).pack(anchor="w", padx=10, pady=(6, 2))
+            if ev.get("detail"):
+                ctk.CTkLabel(
+                    card,
+                    text=str(ev.get("detail")),
+                    font=f["caption"],
+                    text_color=p.text_secondary,
+                    wraplength=610,
+                    justify="left",
+                ).pack(anchor="w", padx=10, pady=(0, 6))
 
     def _build_cmd_vault_page(self) -> None:
         self.cmd_vault_scroll = ctk.CTkScrollableFrame(self.pages["cmd_vault"], fg_color="transparent")
