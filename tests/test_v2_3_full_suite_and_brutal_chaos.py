@@ -37,7 +37,7 @@ from astracradle.ui.widgets import DysonOrbitalBeacon, DysonSunburstWidget, Equi
 
 
 def test_storage_deep_smart_vault_sunburst_and_dead_sweeper(tmp_path: Path) -> None:
-    assert __version__ == "2.5.1"
+    assert __version__ == "2.8.0"
     adapter = get_os_adapter(custom_protected_paths=[str(tmp_path / "protected")])
 
     # 1. SMART / NVMe monitor never crashes
@@ -92,7 +92,7 @@ def test_perf_guardian_leak_benchmark_autodetect_net_and_device(tmp_path: Path) 
     bm = MicroBenchmark(mgr)
     r1 = bm.run("Before")
     r2 = bm.run("After")
-    assert 10 <= r1.composite_score <= 100
+    assert 10 <= r1.composite_score <= 100 and 10 <= r2.composite_score <= 100
     assert len(bm.load_history()) == 2 and bm.load_history()[0].label == "After"
 
     # 3. App Auto-Detector enables on match and reverts on exit
@@ -198,7 +198,7 @@ def test_full_animations_and_brutal_fuzz_v2_3(tmp_path: Path) -> None:
     # Randomized brutal fuzzing across new modules
     rng = random.Random(23000)
     wd = MemoryLeakWatchdog()
-    for tick in range(25):
+    for _tick in range(25):
         procs = [
             ProcessInfo(
                 pid=rng.randint(1, 5000),

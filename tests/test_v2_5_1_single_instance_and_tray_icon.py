@@ -306,7 +306,7 @@ def test_conflict_detector_skips_kernel_threads_and_gpu_reads_amdgpu_hwmon(monke
 
 def test_all_gifs_synced_smooth_loop_and_no_stutter() -> None:
     """Verifies all 3 GIFs match across asset dirs, share timing, wrap smoothly with no stutter, and play in sync."""
-    from PIL import ImageChops, ImageSequence
+    from PIL import ImageSequence
     from astracradle.ui.app import AstraCradleApp
     from astracradle.ui.modals import FloatingMiniOrbWindow
     from astracradle.theme import get_palette
@@ -332,7 +332,7 @@ def test_all_gifs_synced_smooth_loop_and_no_stutter() -> None:
             for i in range(len(frames)):
                 a = frames[i].tobytes()
                 b = frames[(i + 1) % len(frames)].tobytes()
-                mean_diff = sum(abs(x - y) for x, y in zip(a, b)) / float(len(a))
+                mean_diff = sum(abs(x - y) for x, y in zip(a, b, strict=True)) / float(len(a))
                 deltas.append(mean_diff)
             wrap_diff = deltas[-1]
             max_step = max(deltas[:-1])
@@ -803,7 +803,6 @@ def test_desktop_widget_default_off_and_nonblocking_tray_notify() -> None:
 
 
 def test_iphone_16_pro_max_pwa_endpoints_and_swiftui_companion() -> None:
-    import ssl
     import urllib.request
     from astracradle.core.astrabeam import AstraBeamServer
     from astracradle.core.config import ConfigManager
@@ -1642,7 +1641,6 @@ def test_app_init_no_unbound_elevation_and_hermes_self_dev_tools(monkeypatch) ->
 
 
 def test_hermes_personas_standard_plus_ten_and_think_strip(monkeypatch) -> None:
-    import io
     from astracradle.core.config import AppConfig, ConfigManager
     from astracradle.core.hermes_agent import HERMES_PERSONAS, HermesAgentManager
     from astracradle.core.journal import ForensicJournal
@@ -2298,7 +2296,8 @@ def test_hermes_all_10_upgrades_screen_clipboard_voice_git_and_speed() -> None:
 
 def test_hermes_full_skill_suite_knowledge_library_1gb_200gb_and_prune() -> None:
     from astracradle.core.config import AppConfig, ConfigManager
-    from astracradle.core.hermes_agent import BUILTIN_FULL_SKILL_SUITE, HermesAgentManager
+    from astracradle.core.hermes_agent import HermesAgentManager
+    from astracradle.core.hermes_catalog import BUILTIN_FULL_SKILL_SUITE
     from astracradle.core.journal import ForensicJournal
 
     with tempfile.TemporaryDirectory() as td:
@@ -3308,7 +3307,8 @@ def test_update_preserves_live_user_settings_and_auto_restarts(monkeypatch) -> N
         assert reloaded.astrashield_lan_tv_mode is True
         assert reloaded.github_check_interval_min == 45
 
-        app_src = (Path(__file__).resolve().parents[1] / "astracradle" / "ui" / "app.py").read_text(encoding="utf-8")
+        ui_dir = Path(__file__).resolve().parents[1] / "astracradle" / "ui"
+        app_src = (ui_dir / "app.py").read_text(encoding="utf-8") + "\n" + (ui_dir / "pages" / "settings_page.py").read_text(encoding="utf-8")
         assert "self.single_instance.release()" in app_src
         assert "self.after(350, self.restart_application)" in app_src
         assert "self.tray.stop()" in app_src and "os._exit(0)" in app_src
@@ -3408,7 +3408,8 @@ def test_bluetooth_battery_tracking_and_low_battery_important_alert(monkeypatch)
         assert len(tracked) == 2
         assert any(t["mac"] == "AA:BB:CC:11:22:33" and t["battery_pct"] == 82 for t in tracked)
 
-        app_src = (Path(__file__).resolve().parents[1] / "astracradle" / "ui" / "app.py").read_text(encoding="utf-8")
+        ui_dir = Path(__file__).resolve().parents[1] / "astracradle" / "ui"
+        app_src = (ui_dir / "app.py").read_text(encoding="utf-8") + "\n" + (ui_dir / "pages" / "settings_page.py").read_text(encoding="utf-8")
         assert "bt_battery_update" in app_src
         assert "important=True" in app_src and "Bluetooth Battery Alerts (<20%)" in app_src
 

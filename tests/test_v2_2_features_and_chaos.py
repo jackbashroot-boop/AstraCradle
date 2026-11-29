@@ -6,7 +6,6 @@ import random
 import subprocess
 import sys
 
-import pytest
 
 from astracradle import __version__
 from astracradle.core.bloat_analyzer import BloatAnalyzer
@@ -229,7 +228,7 @@ def test_scheduler_alerts_tweak_snapshots_elevation_and_crash_codes(tmp_path: Pa
 
 
 def test_i18n_high_contrast_help_search_packaging_and_gui_tooltips(tmp_path: Path) -> None:
-    assert __version__ == "2.5.1"
+    assert __version__ == "2.8.0"
     # High Contrast theme + scaled fonts
     hc = get_palette("High Contrast")
     assert hc.bg_canvas == "#000000" and hc.text_primary == "#FFFFFF"

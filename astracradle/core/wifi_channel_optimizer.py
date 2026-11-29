@@ -937,7 +937,7 @@ exit 0
             "After=network-online.target\n\n"
             "[Service]\n"
             "Type=oneshot\n"
-            f"ExecStart=/usr/bin/env python3 -m astracradle --wifi-optimize\n",
+            "ExecStart=/usr/bin/env python3 -m astracradle --wifi-optimize\n",
             encoding="utf-8",
         )
         tmr_file.write_text(

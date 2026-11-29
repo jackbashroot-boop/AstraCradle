@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "astracradle"
-version = "2.5.1"
+version = "2.8.0"
 description = "Cross-platform Dyson-Core OS Equilibrium, Hardware Affinity Presets, Optimization Pipelines, Telemetry History & Forensic Self-Healing Studio"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -18,7 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0.0", "ruff>=0.6.0", "mypy>=1.11.0"]
-build = ["pyinstaller>=6.0.0"]
+build = ["pyinstaller>=6.0.0", "build>=1.0.0", "wheel>=0.42.0"]
 ai = ["cryptography>=42.0.0"]
 net = ["cryptography>=42.0.0"]
 all = ["pytest>=8.0.0", "ruff>=0.6.0", "pyinstaller>=6.0.0", "cryptography>=42.0.0"]
@@ -35,3 +35,10 @@ include = ["astracradle*"]
 
 [tool.setuptools.package-data]
 astracradle = ["assets/*", "_build_info.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "gui: requires an active graphical display ($DISPLAY or $WAYLAND_DISPLAY) for Tkinter/CTk windows",
+]

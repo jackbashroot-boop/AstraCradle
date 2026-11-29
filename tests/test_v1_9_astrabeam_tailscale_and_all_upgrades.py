@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import tempfile
 
 from astracradle import __version__
@@ -38,7 +37,7 @@ def _build_dns_query(domain: str) -> bytes:
 
 
 def test_v1_9_astrabeam_tailscale_and_all_11_upgrades(monkeypatch) -> None:
-    assert __version__ == "2.5.1"
+    assert __version__ == "2.8.0"
     with tempfile.TemporaryDirectory() as td:
         base = Path(td) / ".astracradle"
         cfg_mgr = ConfigManager(base_dir=base)

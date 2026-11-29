@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# AstraCradle v2.5.1 — Native Fish Shell Full Installer (Linux / CachyOS / Arch / Ubuntu / Fedora)
+# AstraCradle v2.8.0 — Native Fish Shell Full Installer (Linux / CachyOS / Arch / Ubuntu / Fedora)
 cd (dirname (status -f))
 
 set -l no_launch 0
@@ -22,7 +22,7 @@ for arg in $argv
 end
 
 echo "============================================================"
-echo "  AstraCradle v2.5.1 — Fish Full Installer & Companion Setup"
+echo "  AstraCradle v2.8.0 — Fish Full Installer & Companion Setup"
 echo "============================================================"
 
 if not command -q python3
@@ -52,13 +52,13 @@ else if test -f .venv/pyvenv.cfg
     sed -i 's/include-system-site-packages = false/include-system-site-packages = true/' .venv/pyvenv.cfg 2>/dev/null; or true
 end
 
-echo "[3/6] Installing AstraCradle v2.5.1..."
+echo "[3/6] Installing AstraCradle v2.8.0..."
 ./.venv/bin/python -m pip install --quiet --upgrade pip
 ./.venv/bin/python -m pip install --quiet -e .
 
 echo "[4/6] Linking global Fish/CLI launchers into ~/.local/bin..."
 mkdir -p ~/.local/bin
-# Remove any stale system/user pip astracradle outside this .venv so old v1.x never shadows v2.5.1
+# Remove any stale system/user pip astracradle outside this .venv so old v1.x never shadows v2.8.0
 if python3 -m pip show astracradle >/dev/null 2>&1
     python3 -m pip uninstall -y --break-system-packages astracradle >/dev/null 2>&1; or python3 -m pip uninstall -y astracradle >/dev/null 2>&1; or true
 end

@@ -160,7 +160,7 @@ class ChassisProfileEngine:
         else:
             rec = "Balanced Daily"
             reason = (
-                f"Desktop workstation on AC power (full thermal/performance readiness)"
+                "Desktop workstation on AC power (full thermal/performance readiness)"
                 if form_factor == "desktop"
                 else f"Laptop on AC{' (docked multi-display)' if docked_multi else ''}"
             )

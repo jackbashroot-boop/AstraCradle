@@ -1,14 +1,13 @@
 ; AstraCradle Windows Installer Script (Inno Setup 6+)
 [Setup]
 AppName=AstraCradle
-AppVersion=1.0.0
+AppVersion=2.8.0
 AppPublisher=AstraCradle Local Studio
 DefaultDirName={localappdata}\Programs\AstraCradle
 DefaultGroupName=AstraCradle
-OutputDir=dist
-OutputBaseFilename=AstraCradle-Setup-v1.0.0
+OutputDir=..\..\dist
+OutputBaseFilename=AstraCradle-Setup-v2.8.0
 SetupIconFile=..\..\assets\astracradle.ico
-UninstallDisplayIcon={app}\assets\astracradle.ico
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
@@ -17,8 +16,8 @@ PrivilegesRequired=lowest
 Source: "..\..\dist\AstraCradle\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\AstraCradle"; Filename: "{app}\AstraCradle.exe"; IconFilename: "{app}\assets\astracradle.ico"
-Name: "{autodesktop}\AstraCradle"; Filename: "{app}\AstraCradle.exe"; IconFilename: "{app}\assets\astracradle.ico"
+Name: "{group}\AstraCradle"; Filename: "{app}\AstraCradle.exe"
+Name: "{autodesktop}\AstraCradle"; Filename: "{app}\AstraCradle.exe"
 
 [UninstallRun]
 Filename: "{app}\AstraCradle.exe"; Parameters: "--uninstall"; RunOnceId: "AstraCradleCleanUninstall"

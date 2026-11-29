@@ -289,4 +289,40 @@ def handle_network_tool(
                 "discovered_devices": dev_dicts[:15],
             }
 
+    if name == "astra_shield_client_policy":
+        act = str(args.get("action") or "status").strip().lower()
+        from .adblock_shield import AstraShieldManager
+
+        shield = mgr.adblock_shield or AstraShieldManager(
+            mgr.cfg_mgr, mgr.rollback_mgr, mgr.journal, elevation=mgr.elevation
+        )
+        rules = shield.load_rules()
+        if act == "status":
+            return {
+                "ok": True,
+                "client_policies": rules.get("client_policies", {}),
+                "encrypted_upstream_mode": rules.get("encrypted_upstream_mode", "doh"),
+                "encrypted_upstream_endpoint": rules.get("encrypted_upstream_endpoint", "https://1.1.1.1/dns-query"),
+            }
+        if act == "check_client_domain":
+            cip = str(args.get("client_ip") or "").strip()
+            dom = str(args.get("domain") or "").strip()
+            blocked, reason = shield.is_client_service_blocked(cip, dom)
+            return {"ok": True, "client_ip": cip, "domain": dom, "blocked": blocked, "reason": reason}
+        if perm == "read_only":
+            return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1)."}
+        if act == "set_client_schedule":
+            cip = str(args.get("client_ip") or "").strip()
+            svcs = [str(s) for s in (args.get("blocked_services") or [])]
+            sched = str(args.get("schedule_hours") or "00:00-23:59")
+            ok_p, policies = shield.set_client_service_schedule(cip, svcs, schedule_hours=sched)
+            return {"ok": ok_p, "client_ip": cip, "client_policies": policies}
+        if act == "set_encrypted_dns":
+            res = shield.configure_encrypted_dns_upstream(
+                mode=str(args.get("dns_mode") or "doh"),
+                endpoint=str(args.get("dns_endpoint") or "https://1.1.1.1/dns-query"),
+            )
+            return {"ok": True, **res}
+        return {"ok": False, "error": f"Unknown astra_shield_client_policy action: {act}"}
+
     return None

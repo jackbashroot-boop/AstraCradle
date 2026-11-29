@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import customtkinter as ctk
 
+from ..widgets import attach_tooltip
 from ...core.astrabeam import (
     AppleDeviceScanner,
     AstraBeamClient,
@@ -383,10 +384,6 @@ def render_remote_beam_page(app: AstraCradleApp) -> None:
 
     preset_names = list(DEVICE_PRESETS.keys())
     preset_var = tk.StringVar(value=preset_names[0])
-    dev_name_var = tk.StringVar()
-    dev_host_var = tk.StringVar()
-    dev_mac_var = tk.StringVar()
-    dev_adb_var = tk.StringVar()
     dev_port_var = tk.StringVar(value="47990")
     dev_cmd_var = tk.StringVar()
     dev_auto_var = tk.BooleanVar(value=True)
@@ -548,3 +545,31 @@ def render_remote_beam_page(app: AstraCradleApp) -> None:
         fg_color=p.bg_elevated,
         command=lambda: app._on_send_wol(mac_var.get()),
     ).pack(side="left")
+
+    # 6. AstraBeam Live Web Cockpit (/cockpit) Telemetry Dashboard Link
+    cockpit_card = ctk.CTkFrame(
+        app.remote_beam_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
+    )
+    cockpit_card.pack(fill="x", pady=(8, 4))
+    srv = getattr(app, "_astrabeam_server", None)
+    srv_port = getattr(srv, "port", getattr(app.config_obj, "astrabeam_port", 47990))
+    srv_scheme = getattr(srv, "scheme", "https")
+    cockpit_url = f"{srv_scheme}://127.0.0.1:{srv_port}/cockpit"
+    ck_row = ctk.CTkFrame(cockpit_card, fg_color="transparent")
+    ck_row.pack(fill="x", padx=14, pady=10)
+    ctk.CTkLabel(
+        ck_row,
+        text=f"AstraBeam Web Cockpit Telemetry: {cockpit_url}",
+        font=app.fonts["mono_small"],
+        text_color=p.accent_cyan,
+    ).pack(side="left")
+
+    def _copy_cockpit() -> None:
+        tok = srv.issue_token("127.0.0.1") if (srv is not None and getattr(srv, "running", False)) else ""
+        full_url = f"{cockpit_url}?token={tok}" if tok else cockpit_url
+        app._copy_text(full_url)
+        app.show_toast(f"Copied live Cockpit URL ({'tokenized' if tok else 'start AstraBeam Host first'}).")
+
+    b_ck = ctk.CTkButton(ck_row, text="Copy Live Cockpit URL", height=26, fg_color=p.bg_elevated, command=_copy_cockpit)
+    b_ck.pack(side="right")
+    attach_tooltip(b_ck, "Copies the authenticated /cockpit live telemetry dashboard URL for browser monitoring.", p)

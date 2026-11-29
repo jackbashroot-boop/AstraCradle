@@ -540,7 +540,7 @@ class TelemetrySparkline(tk.Canvas):
 
         if not force_rebuild and self._line_id is not None and self._dot_id is not None and len(self._grid_ids) == 3:
             try:
-                for gid, frac in zip(self._grid_ids, (0.25, 0.5, 0.75)):
+                for gid, frac in zip(self._grid_ids, (0.25, 0.5, 0.75), strict=True):
                     y = h * frac
                     self.coords(gid, 0, y, w, y)
                 self.coords(self._line_id, *pts)
@@ -922,7 +922,6 @@ class FanCurveCanvas(tk.Canvas):
         p = self.palette
         x0, y0, x1, y1 = self._bounds()
         uw = x1 - x0
-        uh = y1 - y0
 
         # Subtle thermal heat zones across X (cool -> warm -> hot)
         zones = (
@@ -1423,7 +1422,7 @@ class RfBandwidthWaveChart(tk.Canvas):
             amp = max(12.0, (ap.signal_pct / 100.0) * (rf_y1 - rf_y0 - 24.0))
             gauss = _RF_GAUSS_16 if ap.band == "2.4GHz" else _RF_GAUSS_13
             lobe_pts: list[float] = []
-            for dx, g in zip(_RF_DX_RANGE, gauss):
+            for dx, g in zip(_RF_DX_RANGE, gauss, strict=True):
                 px = x0 if cx + dx < x0 else (x1 if cx + dx > x1 else cx + dx)
                 wave_mod = 1.0 + 0.08 * math.sin(ph * 2.5 + dx * 0.25 + ap.channel)
                 py = rf_y1 - 6.0 - amp * g * wave_mod

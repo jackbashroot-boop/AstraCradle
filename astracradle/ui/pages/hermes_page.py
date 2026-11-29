@@ -957,7 +957,7 @@ def open_quick_assistant_modal(app: AstraCradleApp) -> None:
             stream_msgs_cache[0] = hm.get_session_messages(session_id, limit=30)
         att_lbl = f" [Attached: {', '.join(Path(a).name for a in att_now)}]" if att_now else ""
         stream_msgs_cache[0].append({"role": "user", "content": q + att_lbl})
-        _reload_transcript(thinking=f"Routing & streaming response...", use_cache=True)
+        _reload_transcript(thinking="Routing & streaming response...", use_cache=True)
 
         last_stream_ts = [0.0]
 
@@ -2282,6 +2282,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
                 font=f["caption"],
                 command=lambda tid=tid_now: (hm.remove_library_topic(tid, remove_items=True), render_hermes_page(app)),
             ).pack(side="right", padx=(3, 6), pady=4)
+            tp_name = str(tp.get("topic") or "")
             ctk.CTkButton(
                 trow,
                 text="Research Now",
@@ -2290,7 +2291,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
                 fg_color=p.accent_cyan,
                 text_color="#071217",
                 font=f["caption"],
-                command=lambda tid=tid_now, tname=str(tp.get("topic") or ""): (
+                command=lambda tid=tid_now, tname=tp_name: (
                     app.show_toast(f"Harvesting docs for '{tname}'...", important=False),
                     threading.Thread(
                         target=lambda: (
@@ -2479,13 +2480,14 @@ def render_hermes_page(app: AstraCradleApp) -> None:
             text=f"{job.get('name')} · every {job.get('interval_minutes')} min · {job.get('last_status', 'pending')}",
             font=f["small"],
         ).pack(side="left", padx=10, pady=6)
+        job_id_val = job.get("job_id", "")
         ctk.CTkButton(
             jrow,
             text="Delete",
             width=70,
             height=24,
             fg_color=p.accent_coral,
-            command=lambda jid=job.get("job_id", ""): (hm.delete_cron_job(jid), render_hermes_page(app)),
+            command=lambda jid=job_id_val: (hm.delete_cron_job(jid), render_hermes_page(app)),
         ).pack(side="right", padx=8, pady=4)
 
     # Subagent Studio & Task Delegation

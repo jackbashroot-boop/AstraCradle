@@ -7,8 +7,6 @@ import json
 import os
 from pathlib import Path
 import random
-import sqlite3
-import time
 
 import pytest
 
@@ -21,11 +19,10 @@ from astracradle.core.autoruns_audit import AutorunEntry, AutorunsAndGhostAudito
 from astracradle.core.config import ConfigManager
 from astracradle.core.crash_analyzer import CrashAnalyzer
 from astracradle.core.diagnostics import DiagnosticsEngine
-from astracradle.core.executor import GuardedExecutor
-from astracradle.core.i18n import Translator, search_help_topics
+from astracradle.core.i18n import search_help_topics
 from astracradle.core.journal import ForensicJournal
 from astracradle.core.latency_guard import InterruptAndDpcGuard
-from astracradle.core.models import PartitionInfo, ProcessInfo, SystemSnapshot
+from astracradle.core.models import ProcessInfo, SystemSnapshot
 from astracradle.core.os_adapters import get_os_adapter
 from astracradle.core.playbook import PlaybookBuilder
 from astracradle.core.probalance import ProBalanceEngine
@@ -36,7 +33,7 @@ from astracradle.core.thermal_spc import ThermalSpcMonitor
 
 
 def test_interrupt_dpc_latency_guard(tmp_path: Path) -> None:
-    assert __version__ == "2.5.1"
+    assert __version__ == "2.8.0"
     cfg_mgr = ConfigManager(base_dir=tmp_path / "ac_irq")
     journal = ForensicJournal(cfg_mgr)
     guard = InterruptAndDpcGuard(cfg_mgr, journal)
@@ -81,7 +78,7 @@ def test_probalance_and_auto_revert_app_profiles(tmp_path: Path) -> None:
     # Protected process must NEVER be restrained even at 99% CPU
     prot_proc = ProcessInfo(pid=999991, name="systemd", username="root", cpu_percent=99.0, memory_mb=200.0, memory_percent=1.0, status="running", protected=True)
     # Non-protected current PID or harmless fake PID in dry-run + watched app 'blender'
-    hog_proc = ProcessInfo(pid=os.getpid(), name="bg_indexer", username="user", cpu_percent=82.0, memory_mb=400.0, memory_percent=2.0, status="running", protected=False)
+    ProcessInfo(pid=os.getpid(), name="bg_indexer", username="user", cpu_percent=82.0, memory_mb=400.0, memory_percent=2.0, status="running", protected=False)
     # Wait: self PID is protected by _is_protected, so test with a safe fake PID in dry_run=True or subprocess
     import subprocess, sys
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
@@ -448,11 +445,11 @@ def test_brutal_3x_chaos_torture_suite(tmp_path: Path) -> None:
         tracer = V25LineTracer()
         guard = InterruptAndDpcGuard(cfg_mgr, journal)
 
-        def _traced():
-            r1 = guard.measure_dpc_latency(samples=6, sleep_us=150)
-            spc.update_sample("idle", 41.0, 5.0)
-            pb.evaluate_tick([], "desktop", cfg, dry_run=True)
-            auditor.scan_ghost_drivers()
+        def _traced(g=guard, s=spc, p=pb, c=cfg, a=auditor):
+            r1 = g.measure_dpc_latency(samples=6, sleep_us=150)
+            s.update_sample("idle", 41.0, 5.0)
+            p.evaluate_tick([], "desktop", c, dry_run=True)
+            a.scan_ghost_drivers()
             return r1
 
         traced_rep = tracer.runcall(_traced)

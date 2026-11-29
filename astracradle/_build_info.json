@@ -1,9 +1,9 @@
 {
-  "version": "2.5.1",
-  "short_sha": "5a6e98d",
-  "commit_full": "5a6e98d15f942b538b735b1d9dc463bc98ec3e75",
-  "commit_count": "25",
+  "version": "2.8.0",
+  "short_sha": "f77491f",
+  "commit_full": "f77491ffb558b85ca0f73baa2369b1cdabda88e1",
+  "commit_count": "72",
   "branch": "main",
-  "commit_date": "2026-11-27",
-  "display_version": "v2.5.1 \u00b7 build #25 \u00b7 5a6e98d \u00b7 2026-11-27"
+  "commit_date": "2026-11-29",
+  "display_version": "v2.8.0 \u00b7 build #72 \u00b7 f77491f \u00b7 2026-11-29"
 }

@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 import customtkinter as ctk
 
+from ..widgets import attach_tooltip
+
 if TYPE_CHECKING:
     from ..app import AstraCradleApp
 
@@ -751,5 +753,64 @@ def render_peripherals_page(app: AstraCradleApp) -> None:
             wraplength=wrap_w,
             justify="left",
         ).pack(anchor="w", padx=14, pady=(0, 10))
+    except Exception:
+        pass
+
+    # Audio FX (EasyEffects / RNNoise) & OpenRGB ARGB Profile Bridge
+    try:
+        pdi_mod = app.peripheral_drivers
+        fx = pdi_mod.probe_audio_fx_and_rgb()
+        fx_card = ctk.CTkFrame(
+            parent, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
+        )
+        fx_card.pack(fill="x", pady=(0, 8))
+        ctk.CTkLabel(
+            fx_card,
+            text="PipeWire Audio FX (EasyEffects / RNNoise) & OpenRGB Lighting Bridge",
+            font=f["body_bold"],
+            text_color=p.accent_cyan,
+        ).pack(anchor="w", padx=14, pady=(10, 4))
+        fx_row = ctk.CTkFrame(fx_card, fg_color="transparent")
+        fx_row.pack(fill="x", padx=14, pady=(0, 10))
+        ee_presets = fx.get("easyeffects_presets") or ["(none found)"]
+        orgb_profs = fx.get("openrgb_profiles") or ["(none found)"]
+        ee_var = tk.StringVar(value=str(ee_presets[0]))
+        orgb_var = tk.StringVar(value=str(orgb_profs[0]))
+        rgb_hex_var = tk.StringVar(value="#38E2F4")
+
+        ctk.CTkLabel(
+            fx_row,
+            text=f"EasyEffects: {'Ready' if fx['easyeffects_installed'] else 'Not installed'}",
+            font=f["caption"],
+            text_color=p.accent_jade if fx["easyeffects_installed"] else p.text_muted,
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkOptionMenu(fx_row, values=[str(x) for x in ee_presets], variable=ee_var, width=140).pack(side="left", padx=4)
+        ctk.CTkLabel(
+            fx_row,
+            text=f"OpenRGB: {'Ready' if fx['openrgb_installed'] else 'Not installed'}",
+            font=f["caption"],
+            text_color=p.accent_jade if fx["openrgb_installed"] else p.text_muted,
+        ).pack(side="left", padx=(8, 4))
+        ctk.CTkOptionMenu(fx_row, values=[str(x) for x in orgb_profs], variable=orgb_var, width=130).pack(side="left", padx=4)
+        ctk.CTkEntry(fx_row, textvariable=rgb_hex_var, width=78).pack(side="left", padx=4)
+
+        def _apply_fx_rgb() -> None:
+            dry = bool(app.dry_run_var.get()) if hasattr(app, "dry_run_var") else True
+            ee_p = "" if ee_var.get().startswith("(") else ee_var.get()
+            or_p = "" if orgb_var.get().startswith("(") else orgb_var.get()
+            res = pdi_mod.apply_audio_fx_or_rgb(
+                easyeffects_preset=ee_p,
+                openrgb_profile=or_p,
+                openrgb_color_hex=rgb_hex_var.get(),
+                dry_run=dry,
+            )
+            app.show_toast(
+                f"Audio FX / OpenRGB ({'DRY RUN' if dry else 'APPLIED'}): "
+                + ", ".join(res.get("commands") or res.get("executed") or ["No command selected"])
+            )
+
+        b_fx = ctk.CTkButton(fx_row, text="Apply FX / RGB", height=26, fg_color=p.bg_elevated, command=_apply_fx_rgb)
+        b_fx.pack(side="right")
+        attach_tooltip(b_fx, "Loads selected EasyEffects PipeWire preset or OpenRGB ARGB profile/color cleanly.", p)
     except Exception:
         pass

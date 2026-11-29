@@ -2,32 +2,46 @@
 """PyInstaller specification for building standalone AstraCradle binaries (no Python required)."""
 
 from pathlib import Path
-from PyInstaller.building.build_main import Analysis, PYZ, EXE, COLLECT
+import sys as _sys
+
+from PyInstaller.building.build_main import Analysis, COLLECT, EXE, PYZ
+from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 
 datas = [
     (str(ROOT / "assets"), "assets"),
+    (str(ROOT / "astracradle" / "assets"), "astracradle/assets"),
+    (str(ROOT / "astracradle" / "_build_info.json"), "astracradle"),
     (str(ROOT / "data"), "data"),
     (str(ROOT / "locales"), "locales"),
+    (str(ROOT / "crash_reports"), "crash_reports"),
     (str(ROOT / "README.md"), "."),
+    (str(ROOT / "CHANGELOG.md"), "."),
 ]
+
+hiddenimports = sorted(
+    set(
+        collect_submodules("astracradle")
+        + [
+            "customtkinter",
+            "darkdetect",
+            "PIL._tkinter_finder",
+            "pystray",
+            "pystray._win32",
+            "pystray._darwin",
+            "pystray._xorg",
+            "pystray._appindicator",
+        ]
+    )
+)
 
 a = Analysis(
     [str(ROOT / "astracradle" / "__main__.py")],
     pathex=[str(ROOT)],
     binaries=[],
     datas=datas,
-    hiddenimports=[
-        "customtkinter",
-        "darkdetect",
-        "PIL._tkinter_finder",
-        "pystray",
-        "pystray._win32",
-        "pystray._darwin",
-        "pystray._xorg",
-        "pystray._appindicator",
-    ],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -39,7 +53,6 @@ pyz = PYZ(a.pure)
 
 ico_path = ROOT / "assets" / "astracradle.ico"
 icns_path = ROOT / "assets" / "astracradle.icns"
-import sys as _sys
 bundle_icon = icns_path if (_sys.platform == "darwin" and icns_path.exists()) else ico_path
 
 exe = EXE(

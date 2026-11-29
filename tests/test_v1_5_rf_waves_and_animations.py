@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import psutil
 
@@ -12,11 +11,11 @@ from astracradle.core.journal import ForensicJournal
 from astracradle.core.rf_bandwidth_scanner import BandwidthAndRfScanner, BluetoothWaveEmitter
 from astracradle.core.wifi_channel_optimizer import WifiApObservation
 from astracradle.ui.app import AstraCradleApp
-from astracradle.ui.widgets import CategoryMotionEmblem, InteractiveFluidSolarCanvas, RfBandwidthWaveChart
+from astracradle.ui.widgets import CategoryMotionEmblem, InteractiveFluidSolarCanvas
 
 
 def test_v1_5_rf_bandwidth_wave_scanner_and_category_animations(monkeypatch) -> None:
-    assert __version__ == "2.5.1"
+    assert __version__ == "2.8.0"
     with tempfile.TemporaryDirectory() as td:
         base = Path(td) / ".astracradle"
         cfg_mgr = ConfigManager(base_dir=base)

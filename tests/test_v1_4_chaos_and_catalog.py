@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import ast
 import bdb
-import json
 import os
 import sqlite3
-import subprocess
 import tempfile
 import threading
 import time
@@ -24,7 +22,7 @@ from astracradle.theme import get_palette, get_ui_fonts
 
 
 def test_v1_4_wifi_recommend_yes_no_scanner_and_catalog(monkeypatch) -> None:
-    assert __version__ == "2.5.1"
+    assert __version__ == "2.8.0"
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         drive_a = root / "drive_c"

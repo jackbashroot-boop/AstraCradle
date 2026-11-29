@@ -825,7 +825,7 @@ class LanTvAdShield:
             except Exception:
                 pass
 
-        for mac_key, rec in existing.items():
+        for rec in existing.values():
             rec["connected"] = False
 
         low_devices: list[dict[str, Any]] = []

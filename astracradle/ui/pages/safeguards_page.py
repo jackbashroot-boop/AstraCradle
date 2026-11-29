@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import customtkinter as ctk
+from PIL import Image
 
 from ...core.telemetry import format_bytes
 from ..widgets import attach_tooltip, make_badge
@@ -27,6 +28,16 @@ def render_safeguards_page(app: Any) -> None:
     exp_card.pack(fill="x", pady=(0, 10))
     ehdr = ctk.CTkFrame(exp_card, fg_color="transparent")
     ehdr.pack(fill="x", padx=14, pady=(10, 4))
+    badge_p = app.assets_dir / "astracradle_badge_64.png"
+    if badge_p.exists():
+        try:
+            bim = Image.open(badge_p).convert("RGBA")
+            bimg = ctk.CTkImage(light_image=bim, dark_image=bim, size=(28, 28))
+            blbl = ctk.CTkLabel(ehdr, text="", image=bimg)
+            blbl._img_ref = bimg  # type: ignore[attr-defined]
+            blbl.pack(side="left", padx=(0, 8))
+        except Exception:
+            pass
     ctk.CTkLabel(
         ehdr,
         text="Forensic & Crash Vault Log Export (Paste-Ready for Fixes)",

@@ -4,6 +4,27 @@ All notable updates and fixes to **AstraCradle** (`v2.5.1+`) are documented here
 
 ---
 
+## [2.8.0] — Modular Architecture, UI/AI Parity Wiring, 4K Assets, Headless CI & Cross-OS Packaging
+
+### Architecture & Modular Refactoring
+- **Modularized `core/hermes_agent.py`** (~8,155 → ~6,100 lines): extracted `core/hermes_schemas.py` (`HERMES_TOOL_SCHEMAS`, `_select_tool_schemas`, `_infer_requested_capabilities`), `core/hermes_library_mixin.py` (`HermesLibraryMixin`), and `core/hermes_custom_tools.py` (`HermesCustomToolsMixin`).
+- **Modularized `ui/app.py`** (~10,212 → ~8,020 lines): extracted `ui/pages/bloat_page.py`, `ui/pages/privacy_shield_page.py`, `ui/pages/hardware_tuning_page.py`, and `ui/pages/settings_page.py`, eliminating circular imports and unused legacy imports while preserving all public page-builder signatures and controller contracts.
+
+### Item 2: Visual UI Wiring, Stephen AI Tools & 4K Artwork
+- **UI & AI Feature Parity**: Wired `storage_deep` SQLite `VACUUM` + 64-bit dHash perceptual duplicate image review into `Bloat & Storage`; added orphan package cleanup & guarded systemd unit toggles into `Autoruns`; added client-scoped DNS/service blocks + DoH/DoT/DoQ upstream selector into `Privacy & AstraShield` and `astra_shield_client_policy` in Stephen AI; added multi-sensor blended fan curves, AIO pump header status, and GPU clock/undervolt/`amdgpu.ppfeaturemask` controls into `Hardware Tuning`; and exposed EasyEffects/RNNoise + OpenRGB profile bridges in `Peripherals` (`pdi_mod`/`parent` scope fixed).
+- **4K Backdrop & Medallion Integration**: Applied the 4K `(1920, 1080)` command/vault canvas backdrop pipeline (`ui/app.py`) and crisp `astracradle_badge_64.png` sidebar/dialog emblem integration.
+
+### Testing, Lint & CI Reliability
+- **Headless vs. GUI Test Decoupling (`tests/conftest.py`)**: Auto-marks `$DISPLAY`/`Tk`-instantiating tests with `@pytest.mark.gui` and skips them gracefully when headless (`129 passed, 32 skipped`), while CI (`xvfb-run -a -s "-screen 0 1920x1080x24" pytest -v tests/`) continues running the full 161-test suite including GUI smoke checks.
+- **Zero `F,E9,B` Ruff Warnings**: Resolved 59 static analysis issues across `astracradle/` and `tests/`, including a subtle URL-prefix `.lstrip()` bug in `core/adblock_shield.py` (`removeprefix`), undefined `pdi`/`scroll` scope in `ui/pages/peripherals_page.py`, `B008`/`B023` lambda default captures, `B905` `zip(..., strict=True)`, and unused imports/variables.
+- **CI & Fish Installer Review**: Updated `.github/workflows/ci.yml` to enforce `ruff check astracradle tests --select F,E9,B`, `compileall`, `shell=True` AST audit, `--self-check`, and cross-OS smoke checks; restored `+x` executable permissions on `install_astracradle.fish`.
+
+### Unified `v2.8.0` Versioning & Cross-OS Packaging
+- **Unified Version `2.8.0`**: Synced `pyproject.toml`, `astracradle/__init__.py`, `_build_info.json`, `hermes_agent.py`, `hermes_library_mixin.py`, `README.md`, `INSTALL_GUIDE.md`, `START_HERE.txt`, installers, and test assertions to `2.8.0` via `scripts/release.py`.
+- **Linux, Windows & macOS Packaging Overhaul**: Rewrote `packaging/astracradle.spec` (bundling `data/`, `locales/`, `crash_reports/`, `CHANGELOG.md`, `collect_submodules("astracradle")`, `pystray._appindicator`, and macOS `.icns` bundle support), fixed icon paths in `packaging/release_pipeline.py` (`astracradle.ico` / `astracradle_emblem_256.png`), regenerated `packaging/installers/*` (`AstraCradle.iss`, `build_linux_appimage.sh`, `build_macos_dmg.sh`), `packaging/linux/PKGBUILD`, `packaging/winget/astracradle.yaml`, and `packaging/homebrew/astracradle.rb`, and added `[tool.pytest.ini_options]` + `[project.optional-dependencies].build` to `pyproject.toml`.
+
+---
+
 ## [2.5.1] — Latest Updates
 
 ### Full Clean Restart & Changelog Link on Updates

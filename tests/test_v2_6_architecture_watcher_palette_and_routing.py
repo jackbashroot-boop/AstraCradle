@@ -18,11 +18,13 @@ import types
 
 from astracradle.core.config import AppConfig, ConfigManager
 from astracradle.core.hermes_agent import (
-    BUILTIN_FULL_SKILL_SUITE,
-    COMMON_REFERENCE_CARDS,
     HERMES_PERSONAS,
     HermesAgentManager,
     SOP_TEMPLATE_LIBRARY,
+)
+from astracradle.core.hermes_catalog import (
+    BUILTIN_FULL_SKILL_SUITE,
+    COMMON_REFERENCE_CARDS,
 )
 from astracradle.core.journal import ForensicJournal
 from astracradle.core.lan_tv_shield import BluetoothDeviceInfo, LanTvAdShield

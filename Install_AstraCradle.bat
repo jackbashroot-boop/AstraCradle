@@ -1,9 +1,9 @@
 @echo off
 setlocal enabledelayedexpansion
-title AstraCradle v2.5.1 — Easy 1-Click Installer
+title AstraCradle v2.8.0 — Easy 1-Click Installer
 cd /d "%~dp0"
 echo ============================================================
-echo   AstraCradle v2.5.1 — Dyson-Core OS Equilibrium Studio
+echo   AstraCradle v2.8.0 — Dyson-Core OS Equilibrium Studio
 echo ============================================================
 echo.
 
@@ -53,7 +53,7 @@ if not exist ".venv\Scripts\python.exe" (
     )
 )
 
-echo [2/4] Installing AstraCradle v2.5.1 and local libraries...
+echo [2/4] Installing AstraCradle v2.8.0 and local libraries...
 call ".venv\Scripts\activate.bat"
 ".venv\Scripts\python.exe" -m pip install --quiet --upgrade pip
 ".venv\Scripts\python.exe" -m pip install --quiet -e .
@@ -91,7 +91,7 @@ if /i "%MEM_DESK%"=="yes" (
     )
 )
 
-echo [4/4] Setup complete! Launching AstraCradle v2.5.1...
+echo [4/4] Setup complete! Launching AstraCradle v2.8.0...
 start "AstraCradle" ".venv\Scripts\python.exe" -m astracradle
 exit /b 0
 

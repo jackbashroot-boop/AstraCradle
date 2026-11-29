@@ -714,11 +714,11 @@ class AstraShieldManager:
                 has_ublock = False
                 if cfg_dir.exists():
                     try:
-                        for p in cfg_dir.rglob("*ublock*"):
+                        for _p in cfg_dir.rglob("*ublock*"):
                             has_ublock = True
                             break
                         if not has_ublock:
-                            for p in cfg_dir.rglob("uBlock0@rayhill*.xpi"):
+                            for _p in cfg_dir.rglob("uBlock0@rayhill*.xpi"):
                                 has_ublock = True
                                 break
                     except OSError:
@@ -854,7 +854,7 @@ youtube.com##ytd-ad-slot-renderer, ytd-banner-promo-renderer, ytd-in-feed-ad-lay
         return False, "clean"
 
     def add_custom_domain(self, domain: str, allow: bool = False) -> tuple[bool, str]:
-        dom = domain.strip().lower().lstrip("https://").lstrip("http://").split("/")[0]
+        dom = domain.strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0]
         if not dom or "." not in dom or " " in dom:
             return False, "Enter a valid domain name (e.g. ads.example.com)."
         rules = self.load_rules()

@@ -36,5 +36,6 @@ def build(dry_run: bool = False) -> int:
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Build standalone AstraCradle binary via PyInstaller")
     p.add_argument("--dry-run", action="store_true", help="Verify spec & command without invoking PyInstaller")
+    p.add_argument("--onedir", action="store_true", help="Build directory bundle (default via astracradle.spec)")
     args = p.parse_args()
     raise SystemExit(build(dry_run=args.dry_run))

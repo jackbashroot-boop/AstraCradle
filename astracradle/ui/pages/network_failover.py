@@ -220,6 +220,7 @@ def render_failover_section(app: AstraCradleApp, parent: ctk.CTkScrollableFrame)
             font=app.fonts["mono_small"],
             text_color=p.text_primary,
         ).pack(side="left", padx=10, pady=4)
+        cp_name = str(cp.get("name"))
         ctk.CTkButton(
             crow,
             text="Remove",
@@ -227,6 +228,6 @@ def render_failover_section(app: AstraCradleApp, parent: ctk.CTkScrollableFrame)
             height=22,
             fg_color=p.bg_card,
             hover_color=p.accent_coral,
-            command=lambda n=str(cp.get("name")): app._on_remove_custom_failover_pair(n),
+            command=lambda n=cp_name: app._on_remove_custom_failover_pair(n),
         ).pack(side="right", padx=6, pady=3)
     ctk.CTkFrame(card, height=6, fg_color="transparent").pack()

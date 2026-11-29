@@ -40,7 +40,7 @@ def test_astrashield_pihole_dns_packet_allowlist_and_hosts_toggle() -> None:
         hosts_file.write_text("127.0.0.1 localhost\n", encoding="utf-8")
 
         cfg_mgr = ConfigManager(base_dir=base)
-        cfg = cfg_mgr.load()
+        cfg_mgr.load()
         rb = RollbackManager(cfg_mgr)
         j = ForensicJournal(cfg_mgr)
         shield = AstraShieldManager(cfg_mgr, rb, j, hosts_path=hosts_file)

@@ -18,15 +18,15 @@ AppVersion={__version__}
 AppPublisher=AstraCradle Local Studio
 DefaultDirName={{localappdata}}\\Programs\\AstraCradle
 DefaultGroupName=AstraCradle
-OutputDir=dist
+OutputDir=..\\..\\dist
 OutputBaseFilename=AstraCradle-Setup-v{__version__}
-SetupIconFile=..\\assets\\astracradle_icon.ico
+SetupIconFile=..\\..\\assets\\astracradle.ico
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
 
 [Files]
-Source: "..\\dist\\AstraCradle\\*"; DestDir: "{{app}}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\\..\\dist\\AstraCradle\\*"; DestDir: "{{app}}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{{group}}\\AstraCradle"; Filename: "{{app}}\\AstraCradle.exe"
@@ -40,7 +40,7 @@ Filename: "{{app}}\\AstraCradle.exe"; Parameters: "--uninstall"; RunOnceId: "Ast
 MACOS_DMG_SCRIPT = f"""#!/usr/bin/env bash
 set -euo pipefail
 # Build AstraCradle macOS .app bundle + compressed .dmg image
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 python3 packaging/build_standalone.py --onedir
 mkdir -p dist/dmg_root
 cp -R dist/AstraCradle.app dist/dmg_root/ || cp -R dist/AstraCradle dist/dmg_root/
@@ -52,12 +52,13 @@ hdiutil create -volname "AstraCradle v{__version__}" -srcfolder dist/dmg_root -o
 LINUX_APPIMAGE_SCRIPT = f"""#!/usr/bin/env bash
 set -euo pipefail
 # Build AstraCradle Linux AppDir / AppImage
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 python3 packaging/build_standalone.py --onedir
 APPDIR="dist/AstraCradle.AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 cp -R dist/AstraCradle/* "$APPDIR/usr/bin/"
-cp assets/astracradle_256.png "$APPDIR/astracradle.png"
+cp assets/astracradle_emblem_256.png "$APPDIR/astracradle.png"
+cp assets/astracradle_emblem_256.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/astracradle.png"
 cat > "$APPDIR/astracradle.desktop" <<'EOF'
 [Desktop Entry]
 Name=AstraCradle
