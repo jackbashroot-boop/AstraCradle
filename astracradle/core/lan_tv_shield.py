@@ -443,6 +443,205 @@ class LanTvAdShield:
                 pass
         return found
 
+    @classmethod
+    def scan_bluetooth_devices_and_batteries(cls) -> list[BluetoothDeviceInfo]:
+        """Static convenience helper to scan paired/connected Bluetooth devices & live batteries."""
+        from .config import ConfigManager
+        from .journal import ForensicJournal
+
+        cm = ConfigManager()
+        return cls(ForensicJournal(cm)).scan_bluetooth_devices()
+
+    @staticmethod
+    def inspect_bluetooth_adapters() -> list[dict[str, Any]]:
+        """Discovers physical Bluetooth adapter hardware, kernel drivers, rfkill state, and power status."""
+        adapters: list[dict[str, Any]] = []
+        sys_name = platform.system()
+        if sys_name == "Linux":
+            rfkill_blocked = False
+            rfkill_hard = False
+            if shutil.which("rfkill"):
+                try:
+                    rf = subprocess.run(["rfkill", "list", "bluetooth"], capture_output=True, text=True, timeout=3, check=False)
+                    rtxt = (rf.stdout or "").lower()
+                    rfkill_blocked = "soft blocked: yes" in rtxt
+                    rfkill_hard = "hard blocked: yes" in rtxt
+                except Exception:
+                    pass
+            powered = False
+            ctrl_mac = ""
+            ctrl_name = ""
+            if shutil.which("bluetoothctl"):
+                try:
+                    sh = subprocess.run(["bluetoothctl", "show"], capture_output=True, text=True, timeout=3, check=False)
+                    stxt = sh.stdout or ""
+                    powered = "Powered: yes" in stxt
+                    mm = re.search(r"Controller\s+([0-9A-Fa-f:]{17})", stxt)
+                    if mm:
+                        ctrl_mac = mm.group(1).upper()
+                    mn = re.search(r"Name:\s*(.+)", stxt)
+                    if mn:
+                        ctrl_name = mn.group(1).strip()
+                except Exception:
+                    pass
+            hci_root = Path("/sys/class/bluetooth")
+            if hci_root.exists():
+                for hci in sorted(hci_root.glob("hci*")):
+                    dev_link = hci / "device"
+                    drv = ""
+                    modalias = ""
+                    bus = "usb/pci"
+                    try:
+                        if (dev_link / "driver").exists():
+                            drv = (dev_link / "driver").resolve().name
+                        if (dev_link / "modalias").exists():
+                            modalias = (dev_link / "modalias").read_text(encoding="utf-8", errors="ignore").strip()
+                        if (dev_link / "subsystem").exists():
+                            bus = (dev_link / "subsystem").resolve().name
+                    except Exception:
+                        pass
+                    adapters.append(
+                        {
+                            "hci": hci.name,
+                            "name": ctrl_name or f"Bluetooth Controller ({hci.name})",
+                            "mac": ctrl_mac,
+                            "bus": bus,
+                            "driver": drv or "btusb",
+                            "modalias": modalias,
+                            "powered": powered,
+                            "soft_blocked": rfkill_blocked,
+                            "hard_blocked": rfkill_hard,
+                        }
+                    )
+            if not adapters and shutil.which("lsusb"):
+                try:
+                    lu = subprocess.run(["lsusb"], capture_output=True, text=True, timeout=3, check=False)
+                    for ln in (lu.stdout or "").splitlines():
+                        low = ln.lower()
+                        if "bluetooth" in low or ("wireless" in low and ("intel" in low or "realtek" in low or "broadcom" in low)):
+                            adapters.append(
+                                {
+                                    "hci": "usb-bt",
+                                    "name": ln.strip(),
+                                    "mac": ctrl_mac,
+                                    "bus": "usb",
+                                    "driver": "btusb",
+                                    "modalias": "",
+                                    "powered": powered,
+                                    "soft_blocked": rfkill_blocked,
+                                    "hard_blocked": rfkill_hard,
+                                }
+                            )
+                except Exception:
+                    pass
+        elif sys_name == "Darwin" and shutil.which("system_profiler"):
+            try:
+                pr = subprocess.run(["system_profiler", "SPBluetoothDataType", "-json"], capture_output=True, text=True, timeout=4, check=False)
+                data = json.loads(pr.stdout or "{}")
+                for blk in data.get("SPBluetoothDataType", []):
+                    ctrl = blk.get("controller_properties") or {}
+                    if ctrl:
+                        adapters.append(
+                            {
+                                "hci": "macOS-BT",
+                                "name": str(ctrl.get("controller_chipset") or "Apple Bluetooth Controller"),
+                                "mac": str(ctrl.get("controller_address") or ""),
+                                "bus": "apple-hci",
+                                "driver": "IOBluetoothFamily",
+                                "modalias": "",
+                                "powered": str(ctrl.get("controller_state") or "").lower().endswith("on"),
+                                "soft_blocked": False,
+                                "hard_blocked": False,
+                            }
+                        )
+            except Exception:
+                pass
+        elif sys_name == "Windows" and shutil.which("powershell"):
+            try:
+                pr = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", "Get-PnpDevice -Class Bluetooth | Where-Object {$_.FriendlyName -match 'Adapter|Radio|Intel|Realtek|Qualcomm|MediaTek|Broadcom'} | Select-Object FriendlyName,Status,InstanceId | ConvertTo-Json"],
+                    capture_output=True,
+                    text=True,
+                    timeout=4,
+                    check=False,
+                )
+                rows = json.loads(pr.stdout or "[]")
+                if isinstance(rows, dict):
+                    rows = [rows]
+                for r in rows:
+                    adapters.append(
+                        {
+                            "hci": "win-bt",
+                            "name": str(r.get("FriendlyName") or "Windows Bluetooth Radio"),
+                            "mac": "",
+                            "bus": "pnp",
+                            "driver": "BTHUSB",
+                            "modalias": str(r.get("InstanceId") or ""),
+                            "powered": str(r.get("Status") or "").lower() == "ok",
+                            "soft_blocked": False,
+                            "hard_blocked": False,
+                        }
+                    )
+            except Exception:
+                pass
+        return adapters
+
+    def set_bluetooth_adapter_power(self, powered: bool = True) -> tuple[bool, str]:
+        """Unblocks soft rfkill (when enabling) and powers the Linux Bluetooth radio on or off."""
+        if platform.system() != "Linux":
+            return False, "Direct CLI radio power control uses rfkill/bluetoothctl on Linux."
+        msgs: list[str] = []
+        if powered and shutil.which("rfkill"):
+            try:
+                rf = subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True, text=True, timeout=3, check=False)
+                if rf.returncode == 0:
+                    msgs.append("rfkill unblocked bluetooth")
+            except Exception:
+                pass
+        if shutil.which("bluetoothctl"):
+            try:
+                arg = "on" if powered else "off"
+                pr = subprocess.run(["bluetoothctl", "power", arg], capture_output=True, text=True, timeout=5, check=False)
+                out_s = (pr.stdout or pr.stderr or "").strip()
+                msgs.append(out_s or f"power {arg}")
+                ok = pr.returncode == 0
+                self.journal.log_event("LanTvAdShield", "bt_power", "; ".join(msgs), "Bluetooth radio power change", "ok" if ok else "warn")
+                return ok, "; ".join(msgs)
+            except Exception as exc:
+                return False, f"Bluetooth power {powered} failed: {exc}"
+        return False, "bluetoothctl is not installed (install bluez-utils)."
+
+    def scan_nearby_bluetooth_devices(self, seconds: int = 4) -> list[BluetoothDeviceInfo]:
+        """Runs a short live Bluetooth discovery sweep then returns all discovered + paired devices."""
+        if platform.system() == "Linux" and shutil.which("bluetoothctl"):
+            try:
+                subprocess.run(
+                    ["bluetoothctl", "--timeout", str(max(2, min(8, int(seconds)))), "scan", "on"],
+                    capture_output=True,
+                    text=True,
+                    timeout=max(4, min(10, int(seconds) + 2)),
+                    check=False,
+                )
+            except Exception:
+                pass
+        return self.scan_bluetooth_devices()
+
+    def trust_bluetooth_device(self, mac: str, trust: bool = True) -> tuple[bool, str]:
+        valid_mac = self._validate_mac(mac)
+        if not valid_mac:
+            return False, f"Invalid Bluetooth MAC address: {mac}"
+        if platform.system() == "Linux" and shutil.which("bluetoothctl"):
+            act = "trust" if trust else "untrust"
+            try:
+                pr = subprocess.run(["bluetoothctl", act, valid_mac], capture_output=True, text=True, timeout=5, check=False)
+                msg = (pr.stdout or pr.stderr or "").strip()
+                ok = pr.returncode == 0
+                self.journal.log_event("LanTvAdShield", f"bt_{act}", f"bluetoothctl {act} {valid_mac}: {msg}", "Trust Bluetooth device", "ok" if ok else "warn")
+                return ok, msg or f"Bluetooth {act} completed for {valid_mac}"
+            except Exception as exc:
+                return False, f"Bluetooth {act} failed: {exc}"
+        return False, "Direct Bluetooth trust uses bluetoothctl on Linux."
+
     def scan_bluetooth_devices(self) -> list[BluetoothDeviceInfo]:
         """Scans paired and nearby Bluetooth devices (TVs, speakers, remotes, headphones) with battery levels."""
         out: list[BluetoothDeviceInfo] = []

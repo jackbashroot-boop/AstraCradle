@@ -5198,10 +5198,31 @@ class HermesAgentManager:
                 "type": "function",
                 "function": {
                     "name": "astra_av_and_peripherals",
-                    "description": "Inspect PipeWire/PulseAudio, display refresh rates/VRR, and USB power autosuspend (with safe USB stutter fix).",
+                    "description": (
+                        "Discover Bluetooth adapters/devices & USB peripherals, find best native drivers/kernel modules/codecs, "
+                        "integrate devices natively (trust, connect, PipeWire/PulseAudio A2DP/HFP profile switching), "
+                        "install missing peripheral drivers (Level 4 sudo), inspect displays/audio, and fix USB autosuspend stutter."
+                    ),
                     "parameters": {
                         "type": "object",
-                        "properties": {"action": {"type": "string", "enum": ["inspect", "fix_usb_autosuspend"]}},
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": [
+                                    "inspect",
+                                    "discover_drivers",
+                                    "integrate_device",
+                                    "connect_bt",
+                                    "set_bt_audio_profile",
+                                    "install_drivers",
+                                    "fix_usb_autosuspend",
+                                ],
+                            },
+                            "device_id": {"type": "string", "description": "Bluetooth MAC, USB key, or 'all'"},
+                            "profile": {"type": "string", "description": "PipeWire/PulseAudio profile (e.g. 'a2dp-sink', 'headset-head-unit-msbc')"},
+                            "connect": {"type": "boolean", "description": "True to connect, False to disconnect (for connect_bt)"},
+                            "scan_nearby": {"type": "boolean", "description": "True to run short live Bluetooth discovery sweep"},
+                        },
                         "required": ["action"],
                     },
                 },
@@ -6900,7 +6921,51 @@ class HermesAgentManager:
                 return self._run_sudo_prompted(up_cmd, "Upgrade OS packages (with pre-upgrade snapshot if available)", config, timeout=300)
 
             if name == "astra_av_and_peripherals":
+                from .peripheral_drivers import PeripheralDriverIntegrator
+
                 act = str(args.get("action") or "inspect").strip().lower()
+                pdi = PeripheralDriverIntegrator(self.cfg_mgr, self.journal, lan_tv_shield=self.lan_tv_shield)
+                if act == "discover_drivers":
+                    return pdi.discover_devices_and_drivers(scan_nearby=bool(args.get("scan_nearby", False)))
+                if act == "integrate_device":
+                    if perm == "read_only":
+                        return {"ok": False, "blocked": True, "error": "Peripheral integration blocked in Read-Only mode."}
+                    did = str(args.get("device_id") or "all")
+                    prof = str(args.get("profile") or "")
+                    return pdi.integrate_device_natively(did, preferred_audio_profile=prof)
+                if act == "connect_bt":
+                    if perm == "read_only":
+                        return {"ok": False, "blocked": True, "error": "Bluetooth connect/disconnect blocked in Read-Only mode."}
+                    did = str(args.get("device_id") or "")
+                    ok_c, msg_c = pdi.lan_tv_shield.connect_bluetooth_device(did, connect=bool(args.get("connect", True)))
+                    return {"ok": ok_c, "device_id": did, "message": msg_c}
+                if act == "set_bt_audio_profile":
+                    if perm == "read_only":
+                        return {"ok": False, "blocked": True, "error": "Bluetooth audio profile switch blocked in Read-Only mode."}
+                    did = str(args.get("device_id") or "")
+                    prof = str(args.get("profile") or "")
+                    ok_p, msg_p = pdi.set_bluetooth_audio_profile(did, prof, set_default_sink=True)
+                    return {"ok": ok_p, "device_id": did, "message": msg_p}
+                if act == "install_drivers":
+                    rep = pdi.discover_devices_and_drivers(scan_nearby=False)
+                    pkgs = list(args.get("packages") or rep.get("missing_packages") or [])
+                    mods = list(args.get("modules") or rep.get("missing_modules") or [])
+                    if not pkgs and not mods:
+                        return {"ok": True, "already_satisfied": True, "message": "All recommended peripheral drivers & kernel modules are already installed."}
+                    if perm != "sudo_with_prompt":
+                        return {
+                            "ok": False,
+                            "blocked": True,
+                            "missing_packages": pkgs,
+                            "missing_modules": mods,
+                            "suggested_command": pdi.install_driver_packages(pkgs, mods).get("command", ""),
+                            "error": "Installing OS driver packages/modules requires Level 4 ('User Control + Sudo Only When You Type Password').",
+                        }
+                    return pdi.install_driver_packages(
+                        pkgs,
+                        mods,
+                        sudo_runner=lambda c, r: self._run_sudo_prompted(c, r, config, timeout=180),
+                    )
                 if act == "fix_usb_autosuspend":
                     if perm != "sudo_with_prompt":
                         return {"ok": False, "blocked": True, "error": "Changing kernel USB autosuspend requires Level 4 (Sudo When Password Typed)."}
@@ -6928,25 +6993,30 @@ class HermesAgentManager:
                             usb_auto.append(ctl.parent.parent.name)
                 except Exception:
                     pass
+                driver_summary = pdi.discover_devices_and_drivers(scan_nearby=False)
                 bt_list: list[dict[str, Any]] = []
-                try:
-                    from .lan_tv_shield import LanTvAdShield
-
-                    bt_devs = LanTvAdShield.scan_bluetooth_devices_and_batteries()
-                    bt_list = [
+                for d in driver_summary.get("bluetooth_devices", []):
+                    bp = d.get("battery_pct")
+                    bt_list.append(
                         {
-                            "name": d.name,
-                            "mac": d.mac,
-                            "kind": getattr(d, "device_kind", "device"),
-                            "connected": d.connected,
-                            "battery_pct": getattr(d, "battery_pct", None),
-                            "low_battery": bool(getattr(d, "battery_pct", None) is not None and int(getattr(d, "battery_pct", 100)) < int(getattr(config, "bluetooth_low_battery_threshold", 20) or 20)),
+                            "name": d.get("name"),
+                            "mac": d.get("mac"),
+                            "kind": d.get("device_kind", "device"),
+                            "connected": d.get("connected", False),
+                            "battery_pct": bp,
+                            "low_battery": bool(bp is not None and int(bp) < int(getattr(config, "bluetooth_low_battery_threshold", 20) or 20)),
                         }
-                        for d in bt_devs
-                    ]
-                except Exception:
-                    pass
-                return {"ok": True, "audio": audio_txt, "display": disp_txt, "usb_autosuspend_devices": usb_auto, "bluetooth_devices": bt_list}
+                    )
+                return {
+                    "ok": True,
+                    "audio": audio_txt,
+                    "display": disp_txt,
+                    "usb_autosuspend_devices": usb_auto,
+                    "bluetooth_adapters": driver_summary.get("adapters", []),
+                    "bluetooth_devices": bt_list,
+                    "driver_matches": driver_summary.get("matches", [])[:15],
+                    "missing_packages": driver_summary.get("missing_packages", []),
+                }
 
             if name == "astra_thermals_and_fans":
                 act = str(args.get("action") or "inspect").strip().lower()
@@ -7941,7 +8011,7 @@ class HermesAgentManager:
         if any(w in low for w in ("custom tool", "custom_tool", "forge", "macro", "combine", "automate", "workflow", "template", "playbook", "sop", "standard operating")):
             selected_names.update({"astra_custom_tool_forge", "astra_sop_templates"})
 
-        if any(w in low for w in ("scan", "fix", "autofix", "heal", "clean", "ram", "cpu", "gpu", "thermal", "temp", "fan", "probalance", "process", "kill", "startup", "autorun", "rollback", "undo", "dependency", "dependencies", "audio", "pipewire", "display", "usb", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus")):
+        if any(w in low for w in ("scan", "fix", "autofix", "heal", "clean", "ram", "cpu", "gpu", "thermal", "temp", "fan", "probalance", "process", "kill", "startup", "autorun", "rollback", "undo", "dependency", "dependencies", "audio", "pipewire", "display", "usb", "bluetooth", "peripheral", "peripherals", "driver", "drivers", "headset", "headphone", "earbuds", "controller", "gamepad", "mouse", "keyboard", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus")):
             selected_names.update({
                 "astra_file_guardian", "cron_schedule", "astra_journal_and_crashes",
                 "astra_full_os_autofix", "astra_deep_scan", "astra_fix_safe", "astra_process_lookup", "astra_process_manage",
@@ -9611,8 +9681,13 @@ class HermesAgentManager:
                         _add_auto("auto_prefetch", "astra_knowledge_library", {"action": "prefetch"})
                     if any(k in low_p for k in ("smart health", "failed systemd", "listening ports", "disk usage")):
                         _add_auto("auto_svc", "astra_services_and_storage", {})
-                    if any(k in low_p for k in ("bluetooth", "battery percentage", "below 20%")):
-                        _add_auto("auto_bt", "astra_av_and_peripherals", {"action": "inspect"})
+                    if any(k in low_p for k in ("bluetooth", "battery percentage", "below 20%", "peripheral", "driver", "integrate")):
+                        if "driver" in low_p or "peripheral" in low_p or "integrate" in low_p:
+                            _add_auto("auto_bt_drv", "astra_av_and_peripherals", {"action": "discover_drivers"})
+                            if "integrate" in low_p:
+                                _add_auto("auto_bt_int", "astra_av_and_peripherals", {"action": "integrate_device", "device_id": "all"})
+                        else:
+                            _add_auto("auto_bt", "astra_av_and_peripherals", {"action": "inspect"})
                     if any(k in low_p for k in ("self-audit", "second opinion")):
                         _add_auto("auto_ver", "astra_verify_work", {"action": "audit_draft", "session_id": session_id})
                     if any(k in low_p for k in ("learned", "pc usage", "top apps")):

@@ -117,6 +117,7 @@ from ..core.telemetry_history import (
 )
 from ..core.thermal_spc import ThermalSpcMonitor
 from ..core.lan_tv_shield import LanTvAdShield
+from ..core.peripheral_drivers import PeripheralDriverIntegrator
 from ..core.usb_guard import UsbAndPeripheralGuard
 from ..core.updater import ModuleAndUpdateManager
 from ..core.wifi_channel_optimizer import WifiChannelOptimizer
@@ -312,6 +313,9 @@ class AstraCradleApp(ctk.CTk):
             catalog_scanner=self.catalog_scanner,
             adblock_shield=self.adblock_shield,
             lan_tv_shield=self.lan_tv_shield,
+        )
+        self.peripheral_drivers = PeripheralDriverIntegrator(
+            self.cfg_mgr, self.journal, lan_tv_shield=self.lan_tv_shield, usb_guard=self.usb_guard
         )
         self.i18n = Translator(self.config_obj.language)
         self._last_duplicate_groups: list[DuplicateGroup] = []
@@ -531,6 +535,7 @@ class AstraCradleApp(ctk.CTk):
                 self.after(700, self._auto_integrate_hermes_gpu_async)
             if self.config_obj.is_module_enabled("wifi_failover_mesh") and getattr(self.config_obj, "wifi_auto_optimize", True):
                 self.after(900, self._auto_wifi_optimize_async)
+            self.after(950, self._apply_saved_peripheral_integrations_async)
             if start_widget or getattr(self.config_obj, "desktop_widget_enabled", False):
                 self.after(140, self.show_desktop_widget)
             self.after(700, self._reapply_saved_scripts_on_boot)
@@ -6166,6 +6171,32 @@ class AstraCradleApp(ctk.CTk):
     def _build_peripherals_page(self) -> None:
         self.peripherals_scroll = ctk.CTkScrollableFrame(self.pages["peripherals"], fg_color="transparent")
         self.peripherals_scroll.pack(fill="both", expand=True)
+
+    def _apply_saved_peripheral_integrations_async(self) -> None:
+        def _wk() -> None:
+            try:
+                self.peripheral_drivers.apply_saved_integrations()
+            except Exception:
+                pass
+
+        threading.Thread(target=_wk, daemon=True).start()
+
+    def _install_peripheral_drivers_guarded(self, packages: list[str], modules: list[str] | None = None) -> dict[str, Any]:
+        def _sudo_exec(cmd: str, reason: str) -> dict[str, Any]:
+            res = self.elevation.run_privileged(
+                ["sh", "-lc", cmd],
+                reason=reason,
+                title="AstraCradle — Install Peripheral Drivers",
+                timeout=180,
+            )
+            return {
+                "ok": bool(getattr(res, "ok", False)),
+                "returncode": getattr(res, "returncode", -1),
+                "output": (getattr(res, "stdout", "") or "") + (getattr(res, "stderr", "") or ""),
+                "error": getattr(res, "error", "") or getattr(res, "stderr", ""),
+            }
+
+        return self.peripheral_drivers.install_driver_packages(packages, modules, sudo_runner=_sudo_exec)
 
     def _render_peripherals_page(self) -> None:
         render_peripherals_page(self)

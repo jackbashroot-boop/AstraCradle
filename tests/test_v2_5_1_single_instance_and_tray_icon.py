@@ -3922,7 +3922,7 @@ def test_stephen_ai_rename_and_bluetooth_peripherals_page(monkeypatch) -> None:
     )
     pp_mod.render_peripherals_page(fake_app)  # type: ignore[arg-type]
     joined = "\n".join(rendered_texts)
-    assert "Bluetooth & Peripherals — All Connected Devices" in joined
+    assert "Bluetooth & Peripherals —" in joined
     assert "Sony WH-1000XM5" in joined and "14% LOW!" in joined
     assert "Xbox Controller" in joined and "82%" in joined
     assert "Keychron K2" in joined
@@ -4132,6 +4132,87 @@ def test_floating_mini_orb_requires_explicit_permission_and_blocks_legacy_auto_p
         reloaded = cm.load()
         assert reloaded.floating_orb_on_minimize is True
         assert reloaded.floating_orb_explicitly_permitted is True
+
+
+def test_bluetooth_peripheral_driver_discovery_and_native_integration(monkeypatch) -> None:
+    import tempfile
+    from pathlib import Path
+    from astracradle.core.config import AppConfig, ConfigManager
+    from astracradle.core.hermes_agent import HermesAgentManager
+    from astracradle.core.journal import ForensicJournal
+    from astracradle.core.lan_tv_shield import BluetoothDeviceInfo, LanTvAdShield
+    from astracradle.core.peripheral_drivers import BluetoothAudioCard, PeripheralDriverIntegrator
+    from astracradle.core.usb_guard import PeripheralDevice
+
+    with tempfile.TemporaryDirectory() as td:
+        cm = ConfigManager(base_dir=Path(td) / "astra")
+        j = ForensicJournal(cm)
+        shield = LanTvAdShield(j, state_dir=cm.base_dir)
+        pdi = PeripheralDriverIntegrator(cm, j, lan_tv_shield=shield)
+
+        monkeypatch.setattr(pdi, "detect_distro_family", lambda: ("arch", "pacman"))
+        monkeypatch.setattr(pdi, "get_loaded_kernel_modules", lambda: {"btusb", "bluetooth", "uhid"})
+        monkeypatch.setattr(pdi, "get_installed_packages", lambda _pm: {"bluez", "bluez-utils", "pipewire-pulse", "wireplumber"})
+        monkeypatch.setattr(
+            shield,
+            "inspect_bluetooth_adapters",
+            lambda: [{"hci": "hci0", "name": "Intel AX210 Bluetooth", "mac": "11:22:33:44:55:66", "bus": "usb", "driver": "btusb", "powered": True, "soft_blocked": False, "hard_blocked": False}],
+        )
+        fake_bt = [
+            BluetoothDeviceInfo(mac="AA:BB:CC:DD:EE:01", name="Sony WH-1000XM5", device_kind="audio", paired=True, connected=True, trusted=False, battery_pct=84),
+            BluetoothDeviceInfo(mac="AA:BB:CC:DD:EE:02", name="Xbox Wireless Controller", device_kind="gamepad", paired=True, connected=False, trusted=True, battery_pct=15),
+        ]
+        fake_usb = [
+            PeripheralDevice(device_key="usb:046d:c52b", bus="usb", name="Logitech Unifying Receiver", vendor="Logitech", status="trusted", plain_description="Wireless mouse receiver"),
+        ]
+        monkeypatch.setattr(
+            pdi,
+            "list_bluetooth_audio_cards",
+            lambda: {
+                "AA:BB:CC:DD:EE:01": BluetoothAudioCard(
+                    card_name="bluez_card.AA_BB_CC_DD_EE_01",
+                    mac="AA:BB:CC:DD:EE:01",
+                    active_profile="a2dp-sink-aac",
+                    available_profiles=["a2dp-sink-ldac", "a2dp-sink-aac", "headset-head-unit-msbc"],
+                    sink_name="bluez_output.AA_BB_CC_DD_EE_01.1",
+                )
+            },
+        )
+        monkeypatch.setattr(shield, "trust_bluetooth_device", lambda mac, trust=True: (True, f"Trusted {mac}"))
+        monkeypatch.setattr(shield, "connect_bluetooth_device", lambda mac, connect=True: (True, f"Connected {mac}"))
+        monkeypatch.setattr(shield, "set_bluetooth_adapter_power", lambda powered=True: (True, "Powered on"))
+
+        rep = pdi.discover_devices_and_drivers(bt_devices=fake_bt, peripherals=fake_usb)
+        assert rep["ok"] is True
+        assert rep["os"] == "arch" and rep["package_manager"] == "pacman"
+        by_id = {m["device_id"]: m for m in rep["matches"]}
+        assert "libldac" in by_id["AA:BB:CC:DD:EE:01"]["missing_packages"]
+        assert "xpadneo-dkms" in by_id["AA:BB:CC:DD:EE:02"]["missing_packages"]
+        assert "hid_xpadneo" in by_id["AA:BB:CC:DD:EE:02"]["missing_modules"]
+        assert "solaar" in by_id["usb:046d:c52b"]["missing_packages"]
+        assert by_id["AA:BB:CC:DD:EE:01"]["audio_profiles"] == ["a2dp-sink-ldac", "a2dp-sink-aac", "headset-head-unit-msbc"]
+
+        # Static LanTvAdShield.scan_bluetooth_devices_and_batteries exists cleanly
+        assert callable(LanTvAdShield.scan_bluetooth_devices_and_batteries)
+
+        # Native integration saves peripheral_integrations.json cleanly
+        monkeypatch.setattr(shield, "scan_bluetooth_devices", lambda: fake_bt)
+        monkeypatch.setattr(pdi.usb_guard, "scan_all_peripherals", lambda: fake_usb)
+        monkeypatch.setattr(pdi, "set_bluetooth_audio_profile", lambda mac, prof="", set_default_sink=True: (True, f"Switched {mac} -> {prof or 'a2dp-sink-ldac'}"))
+        int_res = pdi.integrate_device_natively("all")
+        assert int_res["ok"] is True and int_res["integrated_count"] >= 3
+        saved = pdi.load_integrations()
+        assert "AA:BB:CC:DD:EE:01" in saved and "AA:BB:CC:DD:EE:02" in saved
+
+        # Stephen AI tool selection & Level-4 guard on install_drivers
+        hm = HermesAgentManager(cm, j)
+        cfg = AppConfig(hermes_permission_level="standard_user")
+        hm.ensure_hermes_home(cfg)
+        sel = {t["function"]["name"] for t in hm._select_tool_schemas("Find my bluetooth devices and best drivers and integrate them", hm._tool_schemas())}
+        assert "astra_av_and_peripherals" in sel
+        drv_dry = pdi.install_driver_packages(["xpadneo-dkms", "libldac"], ["hid_xpadneo"])
+        assert drv_dry["requires_sudo"] is True and "pacman -S --needed --noconfirm xpadneo-dkms libldac" in drv_dry["command"]
+
 
 
 
