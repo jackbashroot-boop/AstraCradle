@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import time
 import tkinter as tk
-from typing import Callable
+from typing import Any, Callable
 
 import customtkinter as ctk
 

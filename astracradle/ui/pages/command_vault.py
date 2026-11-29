@@ -62,6 +62,7 @@ def render_command_vault_page(app: AstraCradleApp) -> None:
     filt_r.pack(fill="x", padx=14, pady=(10, 4))
     ctk.CTkLabel(filt_r, text="Category:", font=app.fonts["small"], text_color=p.text_muted).pack(side="left", padx=(0, 6))
     cat_var = tk.StringVar(value=cat_filter if cat_filter in categories else "All")
+    search_var = tk.StringVar(value=search_q)
     ctk.CTkOptionMenu(
         filt_r,
         values=categories,
@@ -71,9 +72,7 @@ def render_command_vault_page(app: AstraCradleApp) -> None:
     ).pack(side="left", padx=(0, 10))
 
     ctk.CTkLabel(filt_r, text="Search:", font=app.fonts["small"], text_color=p.text_muted).pack(side="left", padx=(0, 6))
-    search_ent = ctk.CTkEntry(filt_r, width=210, placeholder_text="fish, bash, sunshine, adb, tailscale...")
-    if search_q:
-        search_ent.insert(0, search_q)
+    search_ent = ctk.CTkEntry(filt_r, textvariable=search_var, width=210, placeholder_text="fish, bash, sunshine, adb, tailscale...")
     search_ent.pack(side="left", padx=(0, 6))
     ctk.CTkButton(
         filt_r,

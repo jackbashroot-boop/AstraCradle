@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import sys
+from typing import Any
 
 from . import __app_name__, __tagline__, __version__
 from .core.config import ConfigManager, SITUATION_PROFILES

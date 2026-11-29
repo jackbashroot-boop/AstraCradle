@@ -117,46 +117,44 @@ class PeripheralDriverIntegrator:
             except Exception:
                 pass
         if shutil.which("lsmod"):
-            try:
-                pr = subprocess.run(["lsmod"], capture_output=True, text=True, timeout=3, check=False)
-                for ln in (pr.stdout or "").splitlines()[1:]:
-                    part = ln.split(" ", 1)[0].strip().lower()
-                    if part:
-                        mods.add(part)
-                        mods.add(part.replace("-", "_"))
-            except Exception:
-                pass
+            from .runtime_utils import run_command
+
+            res = run_command(["lsmod"], timeout=3.0, c_locale=True)
+            for ln in (res.stdout or "").splitlines()[1:]:
+                part = ln.split(" ", 1)[0].strip().lower()
+                if part:
+                    mods.add(part)
+                    mods.add(part.replace("-", "_"))
         return mods
 
     @staticmethod
     def get_installed_packages(pkg_mgr: str) -> set[str]:
+        from .runtime_utils import run_command
+
         pkgs: set[str] = set()
-        try:
-            if pkg_mgr == "pacman" and shutil.which("pacman"):
-                pr = subprocess.run(["pacman", "-Qq"], capture_output=True, text=True, timeout=5, check=False)
-                pkgs = {ln.strip().lower() for ln in (pr.stdout or "").splitlines() if ln.strip()}
-            elif pkg_mgr == "apt" and shutil.which("dpkg-query"):
-                pr = subprocess.run(
-                    ["dpkg-query", "-W", "-f=${Package}\n"], capture_output=True, text=True, timeout=5, check=False
-                )
-                pkgs = {ln.strip().lower() for ln in (pr.stdout or "").splitlines() if ln.strip()}
-            elif pkg_mgr == "dnf" and shutil.which("rpm"):
-                pr = subprocess.run(["rpm", "-qa", "--qf", "%{NAME}\n"], capture_output=True, text=True, timeout=5, check=False)
-                pkgs = {ln.strip().lower() for ln in (pr.stdout or "").splitlines() if ln.strip()}
-        except Exception:
-            pass
+        if pkg_mgr == "pacman" and shutil.which("pacman"):
+            res = run_command(["pacman", "-Qq"], timeout=5.0, c_locale=True)
+            pkgs = {ln.strip().lower() for ln in (res.stdout or "").splitlines() if ln.strip()}
+        elif pkg_mgr == "apt" and shutil.which("dpkg-query"):
+            res = run_command(["dpkg-query", "-W", "-f=${Package}\n"], timeout=5.0, c_locale=True)
+            pkgs = {ln.strip().lower() for ln in (res.stdout or "").splitlines() if ln.strip()}
+        elif pkg_mgr == "dnf" and shutil.which("rpm"):
+            res = run_command(["rpm", "-qa", "--qf", "%{NAME}\n"], timeout=5.0, c_locale=True)
+            pkgs = {ln.strip().lower() for ln in (res.stdout or "").splitlines() if ln.strip()}
         return pkgs
 
     @staticmethod
     def list_bluetooth_audio_cards() -> dict[str, BluetoothAudioCard]:
         """Parses PipeWire/PulseAudio `bluez_card.*` cards & available profiles keyed by uppercase MAC."""
+        from .runtime_utils import run_command
+
         cards: dict[str, BluetoothAudioCard] = {}
         if platform.system() != "Linux" or not shutil.which("pactl"):
             return cards
         try:
-            pr = subprocess.run(["pactl", "list", "cards"], capture_output=True, text=True, timeout=4, check=False)
+            pr = run_command(["pactl", "list", "cards"], timeout=4.0, c_locale=True)
             blocks = re.split(r"\n(?=Card #\d+)", pr.stdout or "")
-            sinks_pr = subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True, timeout=3, check=False)
+            sinks_pr = run_command(["pactl", "list", "short", "sinks"], timeout=3.0, c_locale=True)
             sink_names = [ln.split("\t")[1].strip() for ln in (sinks_pr.stdout or "").splitlines() if "\t" in ln]
             for blk in blocks:
                 nm_m = re.search(r"Name:\s*(bluez_card\.([0-9A-Fa-f_]{17}))", blk)
@@ -630,14 +628,34 @@ class PeripheralDriverIntegrator:
         modules: list[str] | None = None,
         *,
         sudo_runner: Callable[[str, str], dict[str, Any]] | None = None,
+        dry_run: bool = False,
     ) -> dict[str, Any]:
         """Builds or executes (via guarded sudo_runner) the exact driver package + modprobe install command."""
+        from .runtime_utils import sanitize_pkg_or_mod_list
+
         _os_id, pkg_mgr = self.detect_distro_family()
-        clean_pkgs = [re.sub(r"[^a-zA-Z0-9.+_-]", "", p) for p in packages if p.strip()]
-        clean_mods = [re.sub(r"[^a-zA-Z0-9_-]", "", m) for m in (modules or []) if m.strip()]
+        clean_pkgs, bad_pkgs = sanitize_pkg_or_mod_list(packages)
+        clean_mods, bad_mods = sanitize_pkg_or_mod_list(modules)
+        if bad_pkgs or bad_mods:
+            return {
+                "ok": False,
+                "blocked": True,
+                "rejected_identifiers": [*bad_pkgs, *bad_mods],
+                "error": f"Rejected unsafe package/module identifier(s): {', '.join([*bad_pkgs, *bad_mods])}",
+            }
         cmd = self._build_install_cmd(pkg_mgr, clean_pkgs, clean_mods)
         if not cmd:
             return {"ok": True, "already_satisfied": True, "message": "All recommended drivers/modules are already installed."}
+        if dry_run:
+            return {
+                "ok": True,
+                "dry_run": True,
+                "package_manager": pkg_mgr,
+                "packages": clean_pkgs,
+                "modules": clean_mods,
+                "command": cmd,
+                "summary": f"Dry-run preview ({pkg_mgr}): install {len(clean_pkgs)} package(s) and load {len(clean_mods)} module(s).",
+            }
         if sudo_runner is None:
             return {"ok": False, "requires_sudo": True, "command": cmd, "packages": clean_pkgs, "modules": clean_mods}
         res = sudo_runner(cmd, f"Install best native drivers for peripherals: {', '.join(clean_pkgs or clean_mods)}")

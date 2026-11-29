@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -17,35 +16,31 @@ if TYPE_CHECKING:
 
 def _collect_audio_and_display_summary() -> tuple[list[str], list[str], list[str]]:
     """Reads live audio sinks/sources, active displays, and USB autosuspend nodes safely."""
+    from ...core.runtime_utils import run_command
+
     audio_lines: list[str] = []
     for cmd in (["wpctl", "status"], ["pactl", "list", "short", "sinks"]):
         if shutil.which(cmd[0]):
-            try:
-                pr = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
-                for ln in (pr.stdout or "").splitlines():
-                    st = ln.strip()
-                    if st and len(audio_lines) < 10:
-                        audio_lines.append(st)
-                if audio_lines:
-                    break
-            except Exception:
-                pass
+            pr = run_command(cmd, timeout=4.0, c_locale=True)
+            for ln in (pr.stdout or "").splitlines():
+                st = ln.strip()
+                if st and len(audio_lines) < 10:
+                    audio_lines.append(st)
+            if audio_lines:
+                break
 
     display_lines: list[str] = []
     for cmd in (["kscreen-doctor", "-o"], ["wlr-randr"], ["xrandr", "--query"]):
         if shutil.which(cmd[0]):
-            try:
-                pr = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
-                for ln in (pr.stdout or "").splitlines():
-                    st = ln.strip()
-                    if st and ("connected" in st.lower() or "output" in st.lower() or "mode" in st.lower() or "current" in st.lower()):
-                        display_lines.append(st)
-                    if len(display_lines) >= 10:
-                        break
-                if display_lines:
+            pr = run_command(cmd, timeout=4.0, c_locale=True)
+            for ln in (pr.stdout or "").splitlines():
+                st = ln.strip()
+                if st and ("connected" in st.lower() or "output" in st.lower() or "mode" in st.lower() or "current" in st.lower()):
+                    display_lines.append(st)
+                if len(display_lines) >= 10:
                     break
-            except Exception:
-                pass
+            if display_lines:
+                break
 
     usb_auto: list[str] = []
     try:
@@ -132,7 +127,10 @@ def render_peripherals_page(app: AstraCradleApp) -> None:
 
             app.after(0, _apply)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        if hasattr(app, "task_runner"):
+            app.task_runner.submit_unique("peripherals_scan", _worker)
+        else:
+            threading.Thread(target=_worker, daemon=True).start()
 
     def _integrate_all_now() -> None:
         if not hasattr(app, "peripheral_drivers"):
@@ -151,11 +149,20 @@ def render_peripherals_page(app: AstraCradleApp) -> None:
                 msg = f"Integrated {res.get('integrated_count', 0)} device(s) ({n_act} native step(s))."
                 if miss:
                     msg += f" {miss} optional driver package(s) ready to install below."
+                if hasattr(app, "record_recent_change"):
+                    app.record_recent_change(
+                        "Integrate Peripherals",
+                        msg,
+                        undo_cb=lambda: app.peripheral_drivers.save_integrations({}),
+                    )
                 app.show_toast(msg)
 
             app.after(0, _done)
 
-        threading.Thread(target=_wk, daemon=True).start()
+        if hasattr(app, "task_runner"):
+            app.task_runner.submit_unique("peripherals_integrate_all", _wk)
+        else:
+            threading.Thread(target=_wk, daemon=True).start()
 
     ctk.CTkButton(
         hdr_row,

@@ -437,6 +437,7 @@ class AppConfig:
     bluetooth_handshake_fallback: bool = True
     bluetooth_battery_monitor_enabled: bool = True
     bluetooth_low_battery_threshold: int = 20
+    peripheral_hotplug_watcher_enabled: bool = True
     file_guardian_catalog_enabled: bool = False
     file_guardian_incoming_enabled: bool = True
     hermes_preferred_shell: str = "auto"
@@ -772,6 +773,9 @@ class ConfigManager:
             if not isinstance(val, list):
                 return list(default)
             return [str(x) for x in val if isinstance(x, (str, int, float)) and str(x).strip()]
+
+        sh_pref = str(filtered.get("hermes_preferred_shell") or defaults.hermes_preferred_shell).strip().lower()
+        filtered["hermes_preferred_shell"] = sh_pref if sh_pref in ("auto", "bash", "fish", "zsh", "sh", "pwsh") else defaults.hermes_preferred_shell
 
         filtered["quarantine_retention_days"] = _safe_int(
             filtered.get("quarantine_retention_days"), defaults.quarantine_retention_days, 1, 365

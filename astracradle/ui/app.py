@@ -5,17 +5,20 @@ from __future__ import annotations
 from dataclasses import asdict
 import json
 import math
-from dataclasses import asdict
+import os
 from pathlib import Path
 import platform
 import queue
+import shutil
 import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
+from typing import Any
 
 import customtkinter as ctk
 from PIL import Image, ImageTk
+import psutil
 
 from .. import __app_name__, __tagline__, __version__
 from ..core.adblock_shield import AstraShieldManager
@@ -144,6 +147,7 @@ from .modals import (
     UninstallDialog,
     YesNoActionDialog,
 )
+from .controllers import CommandPaletteModal, LazyPageRegistry, RecentChangesTracker
 from .pages.command_vault import render_command_vault_page
 from .pages.custom_rules_benchmarks import render_benchmarks_section, render_custom_rules_section
 from .pages.dashboard_snapshot import (
@@ -314,8 +318,20 @@ class AstraCradleApp(ctk.CTk):
             adblock_shield=self.adblock_shield,
             lan_tv_shield=self.lan_tv_shield,
         )
+        from ..core.peripheral_watcher import PeripheralHotplugWatcher
+        from ..core.runtime_utils import TaskRunner
+
+        self.task_runner = TaskRunner(max_workers=4, journal=self.journal)
+        self.recent_changes = RecentChangesTracker()
+        self.lazy_pages = LazyPageRegistry()
         self.peripheral_drivers = PeripheralDriverIntegrator(
             self.cfg_mgr, self.journal, lan_tv_shield=self.lan_tv_shield, usb_guard=self.usb_guard
+        )
+        self.peripheral_watcher = PeripheralHotplugWatcher(
+            self.cfg_mgr,
+            self.journal,
+            self.peripheral_drivers,
+            on_event=self._on_peripheral_hotplug_event,
         )
         self.i18n = Translator(self.config_obj.language)
         self._last_duplicate_groups: list[DuplicateGroup] = []
@@ -536,6 +552,8 @@ class AstraCradleApp(ctk.CTk):
             if self.config_obj.is_module_enabled("wifi_failover_mesh") and getattr(self.config_obj, "wifi_auto_optimize", True):
                 self.after(900, self._auto_wifi_optimize_async)
             self.after(950, self._apply_saved_peripheral_integrations_async)
+            if getattr(self.config_obj, "peripheral_hotplug_watcher_enabled", True):
+                self.after(1100, self.peripheral_watcher.start)
             if start_widget or getattr(self.config_obj, "desktop_widget_enabled", False):
                 self.after(140, self.show_desktop_widget)
             self.after(700, self._reapply_saved_scripts_on_boot)
@@ -759,7 +777,8 @@ class AstraCradleApp(ctk.CTk):
         self.bind("<F1>", lambda _e: self.open_help_search())
         self.bind("<Control-f>", lambda _e: self.open_help_search())
         self.bind("<Control-r>", lambda _e: self.on_deep_scan())
-        self.bind("<Control-k>", lambda _e: self.open_ai_assistant_drawer())
+        self.bind("<Control-k>", lambda _e: self.open_command_palette())
+        self.bind("<Control-Shift-K>", lambda _e: self.open_ai_assistant_drawer())
         self.bind("<Control-Alt-a>", lambda _e: self.toggle_desktop_widget())
         self.bind("<Control-Alt-s>", lambda _e: self.on_fix_everything_safe())
         self.bind("<Control-Alt-w>", lambda _e: self._on_quick_wifi_optimize_from_widget())
@@ -1149,6 +1168,10 @@ class AstraCradleApp(ctk.CTk):
                     self.lan_tv_shield.restore_tv_settings(reason="app_shutdown", shield=self.adblock_shield)
             self.adblock_shield.stop_dns_sinkhole()
             self.network_failover.stop_monitor()
+            if hasattr(self, "peripheral_watcher"):
+                self.peripheral_watcher.stop()
+            if hasattr(self, "task_runner"):
+                self.task_runner.shutdown(wait=False)
             if hasattr(self, "hermes_mgr"):
                 self.hermes_mgr.stop_gateway()
             self.tray.stop()
@@ -1657,6 +1680,38 @@ class AstraCradleApp(ctk.CTk):
             p,
         )
 
+        self.palette_btn = ctk.CTkButton(
+            self.topbar,
+            text="⌘ Ctrl+K",
+            width=82,
+            height=26,
+            fg_color=p.bg_elevated,
+            hover_color=p.bg_card,
+            border_width=1,
+            border_color=p.border_subtle,
+            text_color=p.text_primary,
+            font=self.fonts["caption"],
+            command=self.open_command_palette,
+        )
+        self.palette_btn.pack(side="right", padx=4)
+        attach_tooltip(
+            self.palette_btn,
+            "Open Command Palette (Ctrl+K) to jump to any page, integrate peripherals, switch Bash/Fish, or Undo.",
+            p,
+        )
+
+        self.recent_undo_btn = ctk.CTkButton(
+            self.topbar,
+            text="↺ Undo Recent",
+            width=118,
+            height=26,
+            fg_color=p.badge_warn_bg,
+            hover_color=p.bg_elevated,
+            text_color=p.badge_warn_fg,
+            font=self.fonts["caption"],
+            command=self.undo_latest_change,
+        )
+
         # Background artwork backdrop behind page frames
         self.bg_layer = ctk.CTkFrame(self.main_area, fg_color=p.bg_canvas, corner_radius=0)
         self.bg_layer.grid(row=1, column=0, sticky="nsew")
@@ -1716,23 +1771,28 @@ class AstraCradleApp(ctk.CTk):
             self.pages[key] = frame
 
         self._build_dashboard_page()
-        self._build_monitoring_page()
-        self._build_peripherals_page()
-        self._build_playbook_page()
-        self._build_hunter_page()
-        self._build_scripts_page()
-        self._build_hardware_page()
-        self._build_modules_page()
-        self._build_wifi_page()
-        self._build_rf_waves_page()
-        self._build_remote_beam_page()
-        self._build_hermes_page()
-        self._build_cmd_vault_page()
-        self._build_scanner_page()
-        self._build_probalance_page()
-        self._build_autoruns_page()
-        self._build_safeguards_page()
         self._build_settings_page()
+        self.lazy_pages.register("dashboard", self._build_dashboard_page, already_built=True)
+        self.lazy_pages.register("settings", self._build_settings_page, already_built=True)
+        for _lkey, _lbuilder in (
+            ("monitoring", self._build_monitoring_page),
+            ("peripherals", self._build_peripherals_page),
+            ("playbook", self._build_playbook_page),
+            ("hunter", self._build_hunter_page),
+            ("scripts", self._build_scripts_page),
+            ("hardware", self._build_hardware_page),
+            ("modules", self._build_modules_page),
+            ("wifi", self._build_wifi_page),
+            ("rf_waves", self._build_rf_waves_page),
+            ("remote_beam", self._build_remote_beam_page),
+            ("hermes", self._build_hermes_page),
+            ("cmd_vault", self._build_cmd_vault_page),
+            ("scanner", self._build_scanner_page),
+            ("probalance", self._build_probalance_page),
+            ("autoruns", self._build_autoruns_page),
+            ("safeguards", self._build_safeguards_page),
+        ):
+            self.lazy_pages.register(_lkey, _lbuilder, already_built=False)
 
         self.toast_frame = ctk.CTkFrame(
             self.main_area,
@@ -2113,6 +2173,8 @@ class AstraCradleApp(ctk.CTk):
                 btn.configure(fg_color=p.bg_elevated, text_color=p.accent_cyan)
             else:
                 btn.configure(fg_color="transparent", text_color=p.text_secondary)
+        if hasattr(self, "lazy_pages"):
+            self.lazy_pages.ensure_built(key)
         self.pages[key].tkraise()
 
         if key == "monitoring":
@@ -5805,7 +5867,6 @@ class AstraCradleApp(ctk.CTk):
         self.network_failover.remove_custom_profile(self.config_obj, name)
         self.show_toast(f"Removed failover pair '{name}'.")
         self._render_wifi_page()
-        self.show_toast(f"Prefer 5/6 GHz {'ENABLED' if enable else 'DISABLED'}.")
 
     def _on_toggle_wifi_ps(self, enable: bool) -> None:
         self.config_obj.wifi_disable_powersave = bool(enable)
@@ -6173,13 +6234,106 @@ class AstraCradleApp(ctk.CTk):
         self.peripherals_scroll.pack(fill="both", expand=True)
 
     def _apply_saved_peripheral_integrations_async(self) -> None:
+        from ..core.runtime_utils import log_suppressed
+
         def _wk() -> None:
             try:
                 self.peripheral_drivers.apply_saved_integrations()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_suppressed(self.journal, "bt_startup_sync", exc)
 
-        threading.Thread(target=_wk, daemon=True).start()
+        if hasattr(self, "task_runner"):
+            self.task_runner.submit_unique("bt_startup_sync", _wk)
+        else:
+            threading.Thread(target=_wk, daemon=True).start()
+
+    def _on_peripheral_hotplug_event(self, payload: dict[str, Any]) -> None:
+        def _apply_ui() -> None:
+            try:
+                low_bats = [b for b in payload.get("low_battery", []) if b.get("fresh_alert")]
+                if low_bats:
+                    names = ", ".join(f"{b['name']} ({b['battery_pct']}%)" for b in low_bats[:2])
+                    self.show_toast(f"Low Bluetooth Battery (<20%): {names}", color=self.palette.accent_coral)
+                elif payload.get("changed") and payload.get("applied_integrations", 0) > 0:
+                    self.show_toast(
+                        f"Peripheral auto-integrated ({payload['applied_integrations']} profile(s) synced).",
+                        color=self.palette.accent_jade,
+                    )
+                if getattr(self, "current_nav", "") == "peripherals":
+                    self._render_peripherals_page()
+            except Exception as exc:
+                from ..core.runtime_utils import log_suppressed
+
+                log_suppressed(self.journal, "peripheral_hotplug_ui", exc)
+
+        try:
+            if self.winfo_exists():
+                self.after(0, _apply_ui)
+        except Exception:
+            pass
+
+    def open_command_palette(self) -> None:
+        try:
+            CommandPaletteModal(self)
+        except Exception as exc:
+            from ..core.runtime_utils import log_suppressed
+
+            log_suppressed(self.journal, "open_command_palette", exc)
+
+    def set_preferred_shell(self, shell_name: str) -> bool:
+        req = str(shell_name or "auto").strip().lower()
+        if req not in ("auto", "bash", "fish", "zsh", "sh", "pwsh"):
+            self.show_toast(f"Unsupported shell: {req}", color=self.palette.accent_coral)
+            return False
+        if req not in ("auto",) and not shutil.which(req):
+            self.show_toast(f"Shell '{req}' is not installed in PATH.", color=self.palette.accent_brass)
+            return False
+        self.config_obj.hermes_preferred_shell = req
+        self.cfg_mgr.save(self.config_obj)
+        self.journal.log_event("ShellPreference", "set_preferred_shell", f"Preferred shell set to {req}", "User switched shell", "ok")
+        self.show_toast(f"Preferred command shell set to '{req}'.", color=self.palette.accent_jade)
+        return True
+
+    def record_recent_change(
+        self,
+        title: str,
+        summary: str,
+        *,
+        undo_cb: Any = None,
+        rollback_entry_id: str = "",
+    ) -> None:
+        if hasattr(self, "recent_changes"):
+            self.recent_changes.record(title, summary, undo_cb=undo_cb, rollback_entry_id=rollback_entry_id)
+        if hasattr(self, "recent_undo_btn") and self.recent_undo_btn.winfo_exists():
+            self.recent_undo_btn.configure(text=f"↺ Undo: {title[:18]}")
+            self.recent_undo_btn.pack(side="right", padx=4)
+
+    def undo_latest_change(self) -> None:
+        item = self.recent_changes.pop_latest() if hasattr(self, "recent_changes") else None
+        if item is None:
+            entries = self.rollback_mgr.list_entries(limit=1)
+            if entries and hasattr(self.rollback_mgr, "undo_entry"):
+                ok, msg = self.rollback_mgr.undo_entry(entries[0].entry_id)
+                self.show_toast(msg, color=self.palette.accent_jade if ok else self.palette.accent_brass)
+                return
+            self.show_toast("No recent reversible changes recorded yet.", color=self.palette.text_secondary)
+            return
+        cb = item.get("undo_cb")
+        rb_id = str(item.get("rollback_entry_id") or "")
+        if callable(cb):
+            cb()
+            self.show_toast(f"Reverted: {item['title']}", color=self.palette.accent_jade)
+        elif rb_id and hasattr(self.rollback_mgr, "undo_entry"):
+            ok, msg = self.rollback_mgr.undo_entry(rb_id)
+            self.show_toast(msg, color=self.palette.accent_jade if ok else self.palette.accent_brass)
+        else:
+            self.show_toast(f"Cleared recent entry: {item['title']} (manual revert if needed).", color=self.palette.accent_brass)
+        nxt = self.recent_changes.latest() if hasattr(self, "recent_changes") else None
+        if hasattr(self, "recent_undo_btn") and self.recent_undo_btn.winfo_exists():
+            if nxt:
+                self.recent_undo_btn.configure(text=f"↺ Undo: {nxt['title'][:18]}")
+            else:
+                self.recent_undo_btn.pack_forget()
 
     def _install_peripheral_drivers_guarded(self, packages: list[str], modules: list[str] | None = None) -> dict[str, Any]:
         def _sudo_exec(cmd: str, reason: str) -> dict[str, Any]:
