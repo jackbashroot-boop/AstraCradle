@@ -1,0 +1,237 @@
+"""Extracted Wi-Fi, LAN Sinkhole & Remote Device Tool Handlers for HermesAgentManager."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .config import AppConfig
+
+
+def handle_network_tool(
+    mgr: Any,
+    name: str,
+    args: dict[str, Any],
+    config: AppConfig,
+    perm: str,
+) -> dict[str, Any] | None:
+    """Executes Wi-Fi, LAN/Smart TV sinkhole, and remote continuity tools. Returns None if not handled."""
+    if name == "astra_wifi_check":
+        from .wifi_channel_optimizer import WifiChannelOptimizer
+
+        wo = mgr.wifi_optimizer or WifiChannelOptimizer(mgr.journal)
+        prefer_5g = bool(getattr(config, "wifi_prefer_5ghz", True))
+        disable_ps = bool(getattr(config, "wifi_disable_powersave", True))
+        rec = wo.recommend_channels(prefer_5ghz=prefer_5g, disable_powersave=disable_ps)
+        return {
+            "ok": True,
+            "summary": rec.get("summary"),
+            "has_recommendation": bool(rec.get("has_recommendation", False)),
+            "details": rec.get("details", [])[:6],
+        }
+
+    if name == "astra_wifi_optimize":
+        apply_now = bool(args.get("apply", False))
+        if apply_now and perm == "read_only":
+            return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1). Set apply=false to inspect."}
+        from .wifi_channel_optimizer import WifiChannelOptimizer
+
+        wo = mgr.wifi_optimizer or WifiChannelOptimizer(mgr.journal)
+        prefer_5g = bool(getattr(config, "wifi_prefer_5ghz", True))
+        disable_ps = bool(getattr(config, "wifi_disable_powersave", True))
+        if not apply_now:
+            rec = wo.recommend_channels(prefer_5ghz=prefer_5g, disable_powersave=disable_ps)
+            return {"ok": True, "applied": False, "summary": rec.get("summary"), "details": rec.get("details", [])[:6]}
+        res = wo.optimize_connection(
+            dry_run=False,
+            prefer_5ghz=prefer_5g,
+            disable_powersave=disable_ps,
+            min_hold_sec=max(600.0, float(getattr(config, "wifi_min_channel_hold_min", 10)) * 60.0),
+        )
+        return {
+            "ok": True,
+            "applied": True,
+            "switched": bool(res.switched),
+            "summary": res.action_taken,
+            "best_24_channel": res.best_24_channel,
+            "best_5_channel": res.best_5_channel,
+            "best_6_channel": res.best_6_channel,
+        }
+
+    if name == "astra_lan_and_sinkhole":
+        act = str(args.get("action") or "scan_lan").strip().lower()
+        from .adblock_shield import AstraShieldManager
+        from .lan_tv_shield import LanTvAdShield
+
+        shield = mgr.adblock_shield or AstraShieldManager(
+            mgr.cfg_mgr, mgr.rollback_mgr, mgr.journal, elevation=mgr.elevation
+        )
+        lan_tv = mgr.lan_tv_shield or LanTvAdShield(mgr.journal, state_dir=mgr.cfg_mgr.base_dir)
+        lan_ip = shield.get_lan_ipv4()
+        router_ip = lan_tv.get_default_gateway_ip()
+        st = shield.status()
+
+        if act == "sinkhole_status":
+            fs = lan_tv.load_failsafe_state()
+            return {
+                "ok": True,
+                "lan_ip": lan_ip,
+                "router_failsafe_ip": router_ip,
+                "hosts_active": st.hosts_active,
+                "dns_running": st.dns_server_running,
+                "dns_listen_addr": st.dns_listen_addr,
+                "blocked_domain_count": st.blocked_domain_count,
+                "total_queries": st.total_queries,
+                "blocked_queries": st.blocked_queries,
+                "top_blocked": st.top_blocked[:8],
+                "client_stats": shield.get_client_stats(),
+                "tv_failsafe_state": fs,
+                "port_53_note": (
+                    "Listening on fallback port 5353 — Smart TVs (including Samsung) require UDP port 53, so use elevation/NAT redirect (53 -> 5353) or run AstraCradle with port 53 forwarding."
+                    if ":5353" in str(st.dns_listen_addr)
+                    else ""
+                ),
+            }
+
+        if act == "start_lan_sinkhole":
+            if perm == "read_only":
+                return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1)."}
+            ok_s, msg_s = shield.start_lan_dns_sinkhole(
+                port=53,
+                fallback_port=int(getattr(config, "astrashield_dns_port", 5353) or 5353),
+                upstream=str(getattr(config, "astrashield_doh_upstream", "1.1.1.1") or "1.1.1.1"),
+                allow_elevation=True,
+            )
+            st_after = shield.status()
+            return {
+                "ok": ok_s,
+                "message": msg_s,
+                "lan_ip": lan_ip,
+                "router_failsafe_ip": router_ip,
+                "dns_listen_addr": st_after.dns_listen_addr,
+                "blocked_domain_count": st_after.blocked_domain_count,
+            }
+
+        if act in ("passthrough_on", "passthrough_off"):
+            if perm == "read_only":
+                return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1)."}
+            msg_pt = shield.set_passthrough_mode(act == "passthrough_on")
+            return {"ok": True, "passthrough_mode": shield.passthrough_mode, "message": msg_pt}
+
+        if act == "restore_tv":
+            if perm == "read_only":
+                return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1)."}
+            ok_r, msg_r = lan_tv.restore_tv_settings(
+                tv_ip=str(args.get("tv_ip") or "") or None,
+                reason="hermes_user_request",
+                shield=shield,
+            )
+            return {"ok": ok_r, "message": msg_r}
+
+        devices = lan_tv.scan_lan_devices(shield=shield, ssdp_timeout=0.7, probe_tv_apps=True)
+        brand_f = str(args.get("brand_filter") or "").strip().lower()
+        tv_ip_arg = str(args.get("tv_ip") or "").strip()
+
+        dev_dicts = [
+            {
+                "ip": d.ip,
+                "mac": d.mac,
+                "hostname": d.hostname,
+                "brand": d.brand,
+                "model_name": d.model_name,
+                "device_type": d.device_type,
+                "active_app": d.active_app,
+                "ssdp_info": d.ssdp_info,
+                "dns_queries": d.dns_queries,
+                "ads_blocked": d.ads_blocked,
+                "protection_status": d.protection_status,
+            }
+            for d in devices
+        ]
+
+        if act == "scan_lan":
+            smart_tvs = [
+                x
+                for x in dev_dicts
+                if x["device_type"] in ("smart_tv", "streaming_box")
+                or (brand_f and brand_f in f"{x['brand']} {x['model_name']} {x['ssdp_info']} {x['active_app']}".lower())
+            ]
+            yt_active = [x for x in dev_dicts if "youtube" in str(x.get("active_app") or "").lower()]
+            return {
+                "ok": True,
+                "lan_ip": lan_ip,
+                "sinkhole_running": st.dns_server_running,
+                "sinkhole_addr": st.dns_listen_addr,
+                "total_devices": len(dev_dicts),
+                "smart_tvs": smart_tvs,
+                "youtube_active_devices": yt_active,
+                "devices": dev_dicts[:35],
+            }
+
+        if act == "aim_tv_at_sinkhole":
+            if perm == "read_only":
+                return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1)."}
+            target_dev = None
+            if tv_ip_arg:
+                target_dev = next((d for d in devices if d.ip == tv_ip_arg), None)
+            if target_dev is None and brand_f:
+                target_dev = next(
+                    (d for d in devices if brand_f in f"{d.brand} {d.model_name} {d.hostname} {d.ssdp_info} {d.active_app}".lower()),
+                    None,
+                )
+            if target_dev is None:
+                target_dev = next((d for d in devices if d.device_type in ("smart_tv", "streaming_box")), None)
+
+            sinkhole_msg = ""
+            if not (shield.dns_running and str(shield._listen_addr).startswith("0.0.0.0:")):
+                _, sinkhole_msg = shield.start_lan_dns_sinkhole(
+                    port=53,
+                    fallback_port=int(getattr(config, "astrashield_dns_port", 5353) or 5353),
+                    upstream=str(getattr(config, "astrashield_doh_upstream", "1.1.1.1") or "1.1.1.1"),
+                    allow_elevation=True,
+                )
+            try:
+                config.astrashield_lan_tv_mode = True
+                config.astrashield_tv_auto_failsafe = True
+                mgr.cfg_mgr.save(config)
+            except Exception:
+                pass
+            st_now = shield.status()
+            listen_port = 53
+            if ":5353" in str(st_now.dns_listen_addr) and getattr(shield, "_nat_redirect_port", None) is None:
+                listen_port = 5353
+
+            if target_dev is not None:
+                ok_tv, msg_tv, plan = lan_tv.connect_and_protect_tv(target_dev, lan_ip=lan_ip, dns_port=listen_port)
+                return {
+                    "ok": ok_tv,
+                    "message": msg_tv,
+                    "sinkhole_status": sinkhole_msg or f"Listening on {st_now.dns_listen_addr} ({st_now.blocked_domain_count} blocked domains)",
+                    "target_tv": {
+                        "ip": target_dev.ip,
+                        "brand": target_dev.brand,
+                        "model_name": target_dev.model_name,
+                        "active_app": target_dev.active_app,
+                    },
+                    "dns_primary": lan_ip,
+                    "dns_secondary_failsafe": router_ip,
+                    "listening_port": listen_port,
+                    "port_53_forward_needed": (listen_port != 53),
+                    "samsung_tv_steps": [
+                        "Samsung TVs only have ONE Manual 'DNS Server' box + 'IPv6 Details' (no Secondary DNS box on the TV itself).",
+                        f"BEST Auto-Revert option (reverts automatically even when your PC is OFF): Keep Samsung TV DNS on 'Get Automatically', turn TV IPv6 OFF (Network -> Expert Settings -> IPv6), and set Router ({router_ip}) LAN DHCP Primary DNS = {lan_ip} & Secondary DNS = 1.1.1.1.",
+                        f"Direct TV Manual option (while PC stays ON): Set TV DNS Server = {lan_ip}, turn TV IPv6 OFF so IPv6 doesn't bypass AstraShield, and use AstraShield Pass-Through mode whenever you want normal unblocked DNS.",
+                    ] + ([f"IMPORTANT: AstraShield is currently on UDP port {listen_port}; Samsung TVs query UDP port 53, so click 'Enable LAN TV Mode' / allow elevated UDP 53 -> {listen_port} redirect."] if listen_port != 53 else []),
+                    "plan": plan,
+                }
+            return {
+                "ok": True,
+                "message": "No Smart TV auto-matched in ARP/SSDP right now, but AstraShield LAN Sinkhole instructions are ready.",
+                "sinkhole_status": sinkhole_msg or f"Listening on {st_now.dns_listen_addr}",
+                "dns_primary": lan_ip,
+                "dns_secondary_failsafe": router_ip,
+                "listening_port": listen_port,
+                "port_53_forward_needed": (listen_port != 53),
+                "discovered_devices": dev_dicts[:15],
+            }
+
+    return None

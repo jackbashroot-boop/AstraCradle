@@ -267,9 +267,9 @@ class TelemetryCollector:
     @staticmethod
     def collect_detailed_sensors() -> dict[str, object]:
         """Collects all available hardware temperatures, fan RPMs, GPU thermals, CPU frequency bounds & battery sensors."""
-        import shutil
-        import subprocess
         from pathlib import Path
+
+        from .telemetry_history import GpuTelemetryCollector
 
         def _classify_chip(chip_name: str, lbl: str) -> str:
             low = f"{chip_name} {lbl}".lower()
@@ -311,59 +311,26 @@ class TelemetryCollector:
         except Exception:
             pass
 
-        # Ensure NVIDIA GPU temp/fan/power are included even when nvidia kernel module isn't in hwmon
+        # Ensure NVIDIA/DRM GPU temp/fan/power come from the single cached GpuTelemetryCollector
         gpu_live: dict[str, object] = {}
-        nvsmi = shutil.which("nvidia-smi")
-        if nvsmi:
-            try:
-                cached = getattr(TelemetryCollector, "_nvsmi_cache", None)
-                now_m = time.monotonic()
-                if cached and (now_m - cached[0]) < 4.0:
-                    gpu_live = dict(cached[1])
-                else:
-                    proc = subprocess.run(
-                        [
-                            nvsmi,
-                            "--query-gpu=name,temperature.gpu,fan.speed,power.draw,clocks.current.graphics,clocks.current.memory,memory.used,memory.total",
-                            "--format=csv,noheader,nounits",
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=1.5,
-                        check=False,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
-                    line = (proc.stdout or "").strip().splitlines()[0] if proc.stdout and proc.stdout.strip() else ""
-                    parts = [p.strip() for p in line.split(",")]
-                    if len(parts) >= 8:
-                        gtemp = float(parts[1])
-                        gpu_live = {
-                            "available": True,
-                            "name": parts[0],
-                            "temp_c": round(gtemp, 1),
-                            "fan_percent": None if parts[2].startswith("[") else float(parts[2]),
-                            "power_draw_w": None if parts[3].startswith("[") else round(float(parts[3]), 1),
-                            "gpu_clock_mhz": None if parts[4].startswith("[") else float(parts[4]),
-                            "mem_clock_mhz": None if parts[5].startswith("[") else float(parts[5]),
-                            "vram_used_mb": float(parts[6]),
-                            "vram_total_mb": float(parts[7]),
-                        }
-                        TelemetryCollector._nvsmi_cache = (now_m, dict(gpu_live))  # type: ignore[attr-defined]
-                if gpu_live and gpu_live.get("temp_c") is not None and not any(t.get("category") == "gpu" for t in temps_out):
-                    gtemp_v = float(gpu_live["temp_c"])  # type: ignore[arg-type]
-                    temps_out.append(
-                        {
-                            "chip": "nvidia",
-                            "label": f"{gpu_live.get('name', 'NVIDIA')} Core",
-                            "category": "gpu",
-                            "current_c": round(gtemp_v, 1),
-                            "high_c": 83.0,
-                            "critical_c": 93.0,
-                            "status": "crit" if gtemp_v >= 90 else ("warn" if gtemp_v >= 80 else "ok"),
-                        }
-                    )
-            except Exception:
-                pass
+        try:
+            gpu_tel = GpuTelemetryCollector.collect()
+            gpu_live = gpu_tel.to_live_dict()
+            if gpu_live and gpu_live.get("temp_c") is not None and not any(t.get("category") == "gpu" for t in temps_out):
+                gtemp_v = float(gpu_live["temp_c"])  # type: ignore[arg-type]
+                temps_out.append(
+                    {
+                        "chip": "nvidia",
+                        "label": f"{gpu_live.get('name', 'NVIDIA')} Core",
+                        "category": "gpu",
+                        "current_c": round(gtemp_v, 1),
+                        "high_c": 83.0,
+                        "critical_c": 93.0,
+                        "status": "crit" if gtemp_v >= 90 else ("warn" if gtemp_v >= 80 else "ok"),
+                    }
+                )
+        except Exception:
+            pass
 
         # Also check Linux /sys/class/thermal/thermal_zone* if hwmon sensors were empty
         if not temps_out and Path("/sys/class/thermal").exists():

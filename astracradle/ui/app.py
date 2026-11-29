@@ -125,7 +125,7 @@ from ..core.usb_guard import UsbAndPeripheralGuard
 from ..core.updater import ModuleAndUpdateManager
 from ..core.wifi_channel_optimizer import WifiChannelOptimizer
 from ..core.rf_bandwidth_scanner import BandwidthAndRfScanner
-from ..core.system_catalog_scanner import KNOWN_ISSUES_DB, SystemCatalogAndHealer
+from ..core.system_catalog_scanner import SystemCatalogAndHealer
 from ..theme import ThemePalette, get_palette, get_ui_fonts
 from .modals import (
     AutomationPromptDialog,
@@ -157,11 +157,11 @@ from .pages.dashboard_snapshot import (
 )
 from .pages.hermes_page import render_hermes_page
 from .pages.monitoring import build_monitoring_page, refresh_monitoring_peripherals, update_monitoring_live
-from .pages.network_failover import render_failover_section
 from .pages.peripherals_page import render_peripherals_page
 from .pages.remote_beam import AstraBeamViewerWindow, render_remote_beam_page
 from .pages.rf_waves import render_rf_waves_page
-from .pages.wifi_mesh import render_wifi_mesh_section
+from .pages.scanner_page import build_scanner_page, render_scanner_page
+from .pages.wifi_page import build_wifi_page, render_wifi_page
 from .tray import TrayController
 from .widgets import (
     AnimatedGifLabel,
@@ -1471,12 +1471,28 @@ class AstraCradleApp(ctk.CTk):
             "autoruns",
             "safeguards",
         )
+        _group_headers = {
+            "dashboard": "CORE & AI",
+            "peripherals": "DEVICES & NETWORK",
+            "scripts": "POWER STUDIOS",
+        }
+        self._sidebar_group_labels: dict[str, ctk.CTkLabel] = {}
         for key, label, tip_txt in nav_items:
+            if key in _group_headers:
+                glbl = ctk.CTkLabel(
+                    self.sidebar,
+                    text=_group_headers[key],
+                    font=self.fonts["caption"],
+                    text_color=p.text_muted,
+                    anchor="w",
+                )
+                glbl.pack(fill="x", padx=16, pady=(6, 1))
+                self._sidebar_group_labels[key] = glbl
             btn = ctk.CTkButton(
                 self.sidebar,
                 text=f"  {label}",
                 anchor="w",
-                height=31,
+                height=30,
                 corner_radius=8,
                 font=self.fonts["body_bold"],
                 fg_color="transparent",
@@ -1751,18 +1767,21 @@ class AstraCradleApp(ctk.CTk):
         self.bg_layer.grid_rowconfigure(0, weight=1)
         self.bg_layer.grid_columnconfigure(0, weight=1)
 
+        solar_on = (
+            bool(getattr(self.config_obj, "solar_backdrop_enabled", True))
+            and bool(getattr(self.config_obj, "animations_enabled", True))
+            and not self.config_obj.low_power_ui_mode
+            and getattr(self.config_obj, "motion_style", "Hybrid Solar + Fluid") != "Reduced Motion"
+        )
         self.bg_art_lbl = ctk.CTkLabel(self.bg_layer, text="")
-        if "cmd" in self._bg_images:
+        if not solar_on and "cmd" in self._bg_images:
             self.bg_art_lbl.configure(image=self._bg_images["cmd"])
-        self.bg_art_lbl.place(x=0, y=0, relwidth=1, relheight=1)
+            self.bg_art_lbl.place(x=0, y=0, relwidth=1, relheight=1)
 
         self.solar_backdrop = SolarBackdropCanvas(
             self.bg_layer,
             p,
-            enabled=bool(getattr(self.config_obj, "solar_backdrop_enabled", True))
-            and bool(getattr(self.config_obj, "animations_enabled", True))
-            and not self.config_obj.low_power_ui_mode
-            and getattr(self.config_obj, "motion_style", "Hybrid Solar + Fluid") != "Reduced Motion",
+            enabled=solar_on,
         )
         self.solar_backdrop.place(x=0, y=0, relwidth=1, relheight=1)
         self.topbar.bind("<Enter>", lambda _e: self._start_hover_icon_anim(boost=True), add="+")
@@ -2263,10 +2282,18 @@ class AstraCradleApp(ctk.CTk):
         if hasattr(self, "simple_mode_var") and bool(self.simple_mode_var.get()) != simple:
             self.simple_mode_var.set(simple)
         if hasattr(self, "nav_buttons") and hasattr(self, "_nav_order") and hasattr(self, "_sidebar_spacer"):
+            for glbl in getattr(self, "_sidebar_group_labels", {}).values():
+                glbl.pack_forget()
             for k in self._nav_order:
                 btn = self.nav_buttons.get(k)
                 if btn is not None:
                     btn.pack_forget()
+            group_ranges = {
+                "dashboard": {"dashboard", "hermes", "monitoring", "scanner", "settings"},
+                "peripherals": {"peripherals", "wifi", "rf_waves", "remote_beam", "hardware"},
+                "scripts": {"scripts", "playbook", "hunter", "modules", "cmd_vault", "probalance", "autoruns", "safeguards"},
+            }
+            group_shown: set[str] = set()
             for k in self._nav_order:
                 btn = self.nav_buttons.get(k)
                 if btn is None:
@@ -2275,6 +2302,13 @@ class AstraCradleApp(ctk.CTk):
                     continue
                 if simple and k in getattr(self, "_advanced_nav_keys", ()):
                     continue
+                if not simple:
+                    for gkey, gmembers in group_ranges.items():
+                        if k in gmembers and gkey not in group_shown:
+                            glbl = getattr(self, "_sidebar_group_labels", {}).get(gkey)
+                            if glbl is not None:
+                                glbl.pack(fill="x", padx=16, pady=(6, 1), before=self._sidebar_spacer)
+                            group_shown.add(gkey)
                 if simple and hasattr(self, "_simple_nav_labels") and k in self._simple_nav_labels:
                     btn.configure(text=f"  {self._simple_nav_labels[k]}")
                 elif hasattr(self, "_full_nav_labels") and k in self._full_nav_labels:
@@ -3122,7 +3156,6 @@ class AstraCradleApp(ctk.CTk):
         self._render_playbook()
 
     def _render_playbook(self) -> None:
-        p = self.palette
         for c in self.pb_scroll.winfo_children():
             c.destroy()
         pb = self.latest_playbook
@@ -5397,293 +5430,10 @@ class AstraCradleApp(ctk.CTk):
     # Special Category: Wi-Fi Channel Optimizer (CachyOS + Fish Ready)
     # ------------------------------------------------------------------
     def _build_wifi_page(self) -> None:
-        self.wifi_scroll = ctk.CTkScrollableFrame(self.pages["wifi"], fg_color="transparent")
-        self.wifi_scroll.pack(fill="both", expand=True)
+        build_wifi_page(self)
 
     def _render_wifi_page(self) -> None:
-        p = self.palette
-        for c in self.wifi_scroll.winfo_children():
-            c.destroy()
-
-        res = self._latest_wifi_res
-        ist = self.wifi_optimizer.integration_status()
-
-        # Header & 1-Click Actions
-        hdr = ctk.CTkFrame(
-            self.wifi_scroll, fg_color=p.bg_card, border_width=1, border_color=p.accent_cyan, corner_radius=12
-        )
-        hdr.pack(fill="x", pady=(0, 8))
-        top_r = ctk.CTkFrame(hdr, fg_color="transparent")
-        top_r.pack(fill="x", padx=14, pady=(10, 4))
-        ctk.CTkLabel(
-            top_r,
-            text="Wi-Fi Channel Optimizer — Best Channel Auto-Selector (CachyOS + Fish)",
-            font=self.fonts["section"],
-            text_color=p.accent_cyan,
-        ).pack(side="left")
-
-        ctk.CTkButton(
-            top_r,
-            text="Restore Defaults",
-            height=28,
-            corner_radius=7,
-            fg_color=p.bg_elevated,
-            hover_color=p.border_strong,
-            font=self.fonts["caption"],
-            command=self._on_restore_wifi,
-        ).pack(side="right", padx=(4, 0))
-        ctk.CTkButton(
-            top_r,
-            text="Install CachyOS + Fish Auto-Hooks",
-            height=28,
-            corner_radius=7,
-            fg_color=p.accent_brass,
-            hover_color="#B8934F",
-            text_color="#120E06",
-            font=self.fonts["caption"],
-            command=self._on_install_cachyos_fish_wifi,
-        ).pack(side="right", padx=4)
-        ctk.CTkButton(
-            top_r,
-            text="Optimize Now",
-            height=28,
-            corner_radius=7,
-            fg_color=p.accent_jade,
-            hover_color=p.accent_jade_hover,
-            text_color="#071510",
-            font=self.fonts["body_bold"],
-            command=self._on_optimize_wifi_now,
-        ).pack(side="right", padx=4)
-        ctk.CTkButton(
-            top_r,
-            text="Scan Spectrum",
-            height=28,
-            corner_radius=7,
-            fg_color=p.accent_cyan,
-            text_color="#071217",
-            font=self.fonts["body_bold"],
-            command=self._on_scan_wifi_channels,
-        ).pack(side="right", padx=4)
-
-        sw_r = ctk.CTkFrame(hdr, fg_color="transparent")
-        sw_r.pack(fill="x", padx=14, pady=(2, 8))
-        w_auto_var = tk.BooleanVar(value=bool(getattr(self.config_obj, "wifi_auto_optimize", True)))
-        ctk.CTkSwitch(
-            sw_r,
-            text="Auto-Optimize on Connect & Periodic Traffic Checks",
-            variable=w_auto_var,
-            font=self.fonts["caption"],
-            progress_color=p.accent_jade,
-            command=lambda: self._on_toggle_wifi_auto(bool(w_auto_var.get())),
-        ).pack(side="left", padx=(0, 12))
-        w_5g_var = tk.BooleanVar(value=bool(getattr(self.config_obj, "wifi_prefer_5ghz", True)))
-        ctk.CTkSwitch(
-            sw_r,
-            text="Prefer 5 GHz / 6 GHz",
-            variable=w_5g_var,
-            font=self.fonts["caption"],
-            progress_color=p.accent_cyan,
-            command=lambda: self._on_toggle_wifi_5ghz(bool(w_5g_var.get())),
-        ).pack(side="left", padx=(0, 12))
-        w_ps_var = tk.BooleanVar(value=bool(getattr(self.config_obj, "wifi_disable_powersave", True)))
-        ctk.CTkSwitch(
-            sw_r,
-            text="Disable Wi-Fi Power-Save (Low Jitter)",
-            variable=w_ps_var,
-            font=self.fonts["caption"],
-            progress_color=p.accent_brass,
-            command=lambda: self._on_toggle_wifi_ps(bool(w_ps_var.get())),
-        ).pack(side="left", padx=(0, 12))
-        w_ask_var = tk.BooleanVar(value=bool(getattr(self.config_obj, "wifi_prompt_before_apply", True)))
-        ctk.CTkSwitch(
-            sw_r,
-            text="Yes/No Prompt Before Switching",
-            variable=w_ask_var,
-            font=self.fonts["caption"],
-            progress_color=p.accent_cyan,
-            command=lambda: self._on_toggle_wifi_prompt(bool(w_ask_var.get())),
-        ).pack(side="left")
-
-        rec = self._latest_wifi_rec
-        if rec and rec.get("has_recommendation"):
-            rec_card = ctk.CTkFrame(
-                self.wifi_scroll, fg_color=p.bg_elevated, border_width=1, border_color=p.accent_jade, corner_radius=10
-            )
-            rec_card.pack(fill="x", pady=(0, 8))
-            ctk.CTkLabel(
-                rec_card,
-                text=f"Recommended Low-Traffic Wi-Fi Channel: {rec['summary']}",
-                font=self.fonts["body_bold"],
-                text_color=p.accent_jade,
-                wraplength=self._content_wrap(260),
-                justify="left",
-            ).pack(side="left", padx=14, pady=10)
-            ctk.CTkButton(
-                rec_card,
-                text="No",
-                width=60,
-                height=28,
-                fg_color=p.bg_card,
-                font=self.fonts["caption"],
-                command=self._on_dismiss_wifi_rec,
-            ).pack(side="right", padx=(4, 12), pady=8)
-            ctk.CTkButton(
-                rec_card,
-                text="Yes — Apply Channel",
-                height=28,
-                fg_color=p.accent_jade,
-                text_color="#071510",
-                font=self.fonts["body_bold"],
-                command=self._on_apply_wifi_rec_now,
-            ).pack(side="right", padx=4, pady=8)
-
-        if res is None:
-            ctk.CTkLabel(
-                hdr,
-                text=(
-                    f"CachyOS / Fish Integration: Fish={'YES' if ist['fish_installed'] else 'Not yet'} · "
-                    f"Systemd Timer={'YES' if ist['systemd_timer_installed'] else 'Not yet'} · "
-                    f"NM On-Connect Hook={'YES' if ist['nm_dispatcher_installed'] else 'Not yet'}\n"
-                    "Click 'Scan Spectrum' or 'Optimize Now' to evaluate 2.4 GHz / 5 GHz / 6 GHz channel congestion."
-                ),
-                font=self.fonts["small"],
-                text_color=p.text_secondary,
-                justify="left",
-            ).pack(anchor="w", padx=14, pady=(0, 10))
-            render_failover_section(self, self.wifi_scroll)
-            render_wifi_mesh_section(self, self.wifi_scroll)
-            return
-
-        # Live Link Summary + 10m Minimum Channel Hold Status
-        min_hold_sec = max(600.0, float(getattr(self.config_obj, "wifi_min_channel_hold_min", 10)) * 60.0)
-        hold_st = self.wifi_optimizer.get_channel_hold_status(
-            ssid=res.connected_ssid,
-            current_channel=res.connected_channel,
-            min_hold_sec=min_hold_sec,
-        )
-        hold_txt = (
-            f"Channel Hold Lock: Active ({hold_st['remaining_min_str']} remaining of {int(hold_st['min_hold_sec'] // 60)}m min hold)"
-            if hold_st.get("active")
-            else f"Channel Hold Lock: Ready (keeps auto-selected channel for min {int(min_hold_sec // 60)}m)"
-        )
-        perm_txt = (
-            "Auto-Select Permitted (switches automatically & holds >= 10m)"
-            if getattr(self.config_obj, "consent_wifi_auto_channel", False)
-            else "Prompt Mode (grant Wi-Fi permission in Permissions to auto-select)"
-        )
-        link_txt = (
-            f"Interface: {res.interface} · Connected: {res.connected_ssid or 'Not associated'} "
-            f"({res.connected_band} Ch {res.connected_channel or '--'} · {res.connected_signal}% signal)\n"
-            f"Cleanest Channels -> 2.4 GHz: Ch {res.best_24_channel} | 5 GHz: Ch {res.best_5_channel} | 6 GHz: Ch {res.best_6_channel}\n"
-            f"{hold_txt} · {perm_txt}\n"
-            f"Status: {res.action_taken}"
-        )
-        ctk.CTkLabel(
-            hdr,
-            text=link_txt,
-            font=self.fonts["mono_small"],
-            text_color=p.accent_jade if res.switched else p.text_secondary,
-            justify="left",
-            wraplength=self._content_wrap(80),
-        ).pack(anchor="w", padx=14, pady=(0, 10))
-
-        # CachyOS + Fish Status Card
-        ccard = ctk.CTkFrame(
-            self.wifi_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        ccard.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            ccard,
-            text="CachyOS + Fish Shell + Systemd + NetworkManager Integration",
-            font=self.fonts["body_bold"],
-            text_color=p.accent_brass,
-        ).pack(anchor="w", padx=14, pady=(10, 4))
-        ctk.CTkLabel(
-            ccard,
-            text=(
-                f"• Fish functions (wifi-best, wifi-scan, wifi-watch, wifi-restore): "
-                f"{'Installed (~/.config/fish/conf.d/astracradle_wifi.fish)' if ist['fish_installed'] else 'Click Install CachyOS + Fish Auto-Hooks'}\n"
-                f"• Periodic Traffic Watchdog Timer (every {self.config_obj.wifi_check_interval_min}m): "
-                f"{'Installed (~/.config/systemd/user/astracradle-wifi-opt.timer)' if ist['systemd_timer_installed'] else 'Pending'}\n"
-                f"• NetworkManager On-Connect Auto-Hook: "
-                f"{'Active (/etc/NetworkManager/dispatcher.d/90-astracradle-wifi-channel)' if ist['nm_dispatcher_installed'] else 'Generated script ready (click Install CachyOS + Fish Auto-Hooks)'}"
-            ),
-            font=self.fonts["mono_small"],
-            text_color=p.text_secondary,
-            justify="left",
-        ).pack(anchor="w", padx=14, pady=(0, 10))
-
-        # Channel Scores Card
-        scard = ctk.CTkFrame(
-            self.wifi_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        scard.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            scard,
-            text="Channel Interference & Congestion Scores (Lower Score = Cleaner Spectrum)",
-            font=self.fonts["body_bold"],
-            text_color=p.accent_cyan,
-        ).pack(anchor="w", padx=14, pady=(10, 4))
-        for band_lbl in ("2.4GHz", "5GHz", "6GHz"):
-            b_scores = [s for s in res.channel_scores if s.band == band_lbl]
-            if band_lbl == "2.4GHz":
-                shown = [s for s in b_scores if s.channel in (1, 6, 11) or s.recommended]
-            elif band_lbl == "5GHz":
-                shown = sorted(b_scores, key=lambda x: x.interference_score)[:8]
-            else:
-                shown = sorted(b_scores, key=lambda x: x.interference_score)[:4]
-            if not shown:
-                continue
-            row = ctk.CTkFrame(scard, fg_color=p.bg_elevated, corner_radius=8)
-            row.pack(fill="x", padx=14, pady=3)
-            chips = "  |  ".join(
-                f"{'★ ' if s.recommended else ''}Ch {s.channel}: {s.grade} ({s.interference_score:.0f}, {s.ap_count} AP)"
-                for s in shown
-            )
-            ctk.CTkLabel(
-                row,
-                text=f"[{band_lbl}]  {chips}",
-                font=self.fonts["mono_small"],
-                text_color=p.text_primary,
-                wraplength=self._content_wrap(95),
-                justify="left",
-                anchor="w",
-            ).pack(fill="x", padx=10, pady=6)
-        ctk.CTkFrame(scard, height=6, fg_color="transparent").pack()
-
-        # Nearby Access Points Card
-        acard = ctk.CTkFrame(
-            self.wifi_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        acard.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            acard,
-            text=f"Nearby Wi-Fi Access Points ({len(res.aps)} detected)",
-            font=self.fonts["body_bold"],
-        ).pack(anchor="w", padx=14, pady=(10, 4))
-        if not res.aps:
-            ctk.CTkLabel(
-                acard,
-                text="No wireless interface / nearby APs reported in this environment.",
-                font=self.fonts["small"],
-                text_color=p.text_muted,
-            ).pack(anchor="w", padx=14, pady=(0, 10))
-        else:
-            for ap in res.aps[:18]:
-                ar = ctk.CTkFrame(acard, fg_color=p.bg_elevated, corner_radius=7)
-                ar.pack(fill="x", padx=14, pady=2)
-                col = p.accent_jade if ap.in_use else (p.accent_cyan if ap.bssid == res.best_bssid_for_ssid else p.text_secondary)
-                tag = "ACTIVE" if ap.in_use else ("BEST ALT" if ap.bssid == res.best_bssid_for_ssid else ap.band)
-                ctk.CTkLabel(
-                    ar,
-                    text=f"[{tag}] {ap.ssid} · Ch {ap.channel} ({ap.freq_mhz} MHz) · {ap.signal_pct}% · {ap.bssid}",
-                    font=self.fonts["mono_small"],
-                    text_color=col,
-                    anchor="w",
-                ).pack(side="left", padx=10, pady=4)
-        ctk.CTkFrame(acard, height=6, fg_color="transparent").pack()
-        render_failover_section(self, self.wifi_scroll)
-        render_wifi_mesh_section(self, self.wifi_scroll)
+        render_wifi_page(self)
 
     def _is_remote_stream_active(self) -> tuple[bool, str]:
         srv = getattr(self, "_astrabeam_server", None)
@@ -5910,207 +5660,10 @@ class AstraCradleApp(ctk.CTk):
     # Special Category: Full Multi-Drive File & Program Scanner + Known-Issues DB
     # ------------------------------------------------------------------
     def _build_scanner_page(self) -> None:
-        self.scanner_scroll = ctk.CTkScrollableFrame(self.pages["scanner"], fg_color="transparent")
-        self.scanner_scroll.pack(fill="both", expand=True)
+        build_scanner_page(self)
 
     def _render_scanner_page(self) -> None:
-        p = self.palette
-        for c in self.scanner_scroll.winfo_children():
-            c.destroy()
-
-        stats = self.catalog_scanner.get_catalog_stats()
-        drives = self.catalog_scanner.list_all_drives()
-        summ = self._latest_catalog_summary
-
-        # Header & 1-Click Actions
-        hdr = ctk.CTkFrame(
-            self.scanner_scroll, fg_color=p.bg_card, border_width=1, border_color=p.accent_cyan, corner_radius=12
-        )
-        hdr.pack(fill="x", pady=(0, 8))
-        top_r = ctk.CTkFrame(hdr, fg_color="transparent")
-        top_r.pack(fill="x", padx=14, pady=(10, 4))
-        ctk.CTkLabel(
-            top_r,
-            text="System Scanner, Multi-Drive File Catalog & Known-Issues Intelligence DB",
-            font=self.fonts["section"],
-            text_color=p.accent_cyan,
-        ).pack(side="left")
-
-        ctk.CTkButton(
-            top_r,
-            text="Quiet Auto-Fix Safe",
-            height=28,
-            corner_radius=7,
-            fg_color=p.accent_jade,
-            hover_color=p.accent_jade_hover,
-            text_color="#071510",
-            font=self.fonts["body_bold"],
-            command=self._on_autofix_catalog_safe,
-        ).pack(side="right", padx=(4, 0))
-        ctk.CTkButton(
-            top_r,
-            text="Passive Check Now",
-            height=28,
-            corner_radius=7,
-            fg_color=p.bg_elevated,
-            hover_color=p.border_strong,
-            font=self.fonts["caption"],
-            command=self._on_run_passive_catalog_batch,
-        ).pack(side="right", padx=4)
-        ctk.CTkButton(
-            top_r,
-            text="Scan All Drives & Programs",
-            height=28,
-            corner_radius=7,
-            fg_color=p.accent_cyan,
-            text_color="#071217",
-            font=self.fonts["body_bold"],
-            command=self._on_run_full_catalog_scan,
-        ).pack(side="right", padx=4)
-
-        # Native Built-In Settings inside Scanner Category
-        s_row = ctk.CTkFrame(hdr, fg_color="transparent")
-        s_row.pack(fill="x", padx=14, pady=(4, 8))
-        cat_passive_var = tk.BooleanVar(value=bool(getattr(self.config_obj, "catalog_passive_scan", True)))
-        ctk.CTkSwitch(
-            s_row,
-            text="Passive Background File Scanner",
-            variable=cat_passive_var,
-            font=self.fonts["caption"],
-            progress_color=p.accent_jade,
-            command=lambda: self._on_toggle_scanner_setting("catalog_passive_scan", bool(cat_passive_var.get()), "Passive File Scanner"),
-        ).pack(side="left", padx=(0, 10))
-        cat_autofix_var = tk.BooleanVar(value=bool(getattr(self.config_obj, "catalog_quiet_autofix", True)))
-        ctk.CTkSwitch(
-            s_row,
-            text="Quietly Auto-Fix Safe Bugs",
-            variable=cat_autofix_var,
-            font=self.fonts["caption"],
-            progress_color=p.accent_cyan,
-            command=lambda: self._on_toggle_scanner_setting("catalog_quiet_autofix", bool(cat_autofix_var.get()), "Quiet Auto-Fix"),
-        ).pack(side="left", padx=(0, 10))
-        cat_newapp_var = tk.BooleanVar(value=bool(getattr(self.config_obj, "catalog_watch_new_apps", True)))
-        ctk.CTkSwitch(
-            s_row,
-            text="Auto-Catalog Newly Installed Apps",
-            variable=cat_newapp_var,
-            font=self.fonts["caption"],
-            progress_color=p.accent_brass,
-            command=lambda: self._on_toggle_scanner_setting("catalog_watch_new_apps", bool(cat_newapp_var.get()), "New-App Watcher"),
-        ).pack(side="left", padx=(0, 10))
-
-        throt_var = tk.StringVar(value=str(getattr(self.config_obj, "catalog_throttle_mode", "Balanced")))
-        ctk.CTkOptionMenu(
-            s_row,
-            values=["Low", "Balanced", "Fast"],
-            variable=throt_var,
-            width=100,
-            height=24,
-            font=self.fonts["caption"],
-            command=lambda val: self._on_toggle_scanner_setting("catalog_throttle_mode", val, "Passive Scan Cadence"),
-        ).pack(side="right")
-        ctk.CTkLabel(s_row, text="Pace:", font=self.fonts["caption"], text_color=p.text_muted).pack(side="right", padx=(4, 4))
-
-        ctk.CTkLabel(
-            hdr,
-            text=(
-                f"Drives Detected ({len(drives)}): {', '.join(str(d) for d in drives[:6])}\n"
-                f"Catalog DB: {stats['files_cataloged']:,} files · {stats['programs_cataloged']:,} programs · "
-                f"{stats['known_rules_count']} Known Issue Rules · {stats['total_fixes_applied']} quiet fixes applied · "
-                f"Open Issues: {stats['open_file_issues']}"
-            ),
-            font=self.fonts["mono_small"],
-            text_color=p.text_secondary,
-            justify="left",
-            wraplength=self._content_wrap(80),
-        ).pack(anchor="w", padx=14, pady=(0, 10))
-
-        # Newly Installed Programs Banner
-        new_apps = (summ.newly_installed_programs if summ else None) or stats.get("new_programs") or []
-        if new_apps:
-            ncard = ctk.CTkFrame(
-                self.scanner_scroll, fg_color=p.bg_elevated, border_width=1, border_color=p.accent_brass, corner_radius=10
-            )
-            ncard.pack(fill="x", pady=(0, 8))
-            ctk.CTkLabel(
-                ncard,
-                text=f"Newly Installed Programs Cataloged ({len(new_apps)}): {', '.join(new_apps[:8])}",
-                font=self.fonts["body_bold"],
-                text_color=p.accent_brass,
-                wraplength=self._content_wrap(90),
-                justify="left",
-            ).pack(anchor="w", padx=14, pady=8)
-
-        # Detected Issues & 1-Click Yes/No Fix
-        icard = ctk.CTkFrame(
-            self.scanner_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        icard.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            icard,
-            text="Detected File, Config & Program Issues",
-            font=self.fonts["body_bold"],
-            text_color=p.accent_cyan,
-        ).pack(anchor="w", padx=14, pady=(10, 4))
-        issues = summ.issues_found if summ else []
-        if not issues:
-            ctk.CTkLabel(
-                icard,
-                text="Zero open issues in latest pass. Click 'Scan All Drives & Programs' to refresh full multi-drive catalog.",
-                font=self.fonts["small"],
-                text_color=p.text_muted,
-            ).pack(anchor="w", padx=14, pady=(0, 10))
-        else:
-            for item in issues[:16]:
-                row = ctk.CTkFrame(icard, fg_color=p.bg_elevated, corner_radius=8)
-                row.pack(fill="x", padx=14, pady=2)
-                col = p.accent_jade if item.status in ("fixed", "auto_fixed") else p.accent_brass
-                ctk.CTkLabel(
-                    row,
-                    text=f"[{item.status.upper()} · {int(item.confidence * 100)}%] {item.title}: {item.target_path}",
-                    font=self.fonts["mono_small"],
-                    text_color=col,
-                    wraplength=self._content_wrap(240),
-                    justify="left",
-                    anchor="w",
-                ).pack(side="left", padx=10, pady=5)
-                if item.status == "open":
-                    ctk.CTkButton(
-                        row,
-                        text="Fix (Yes/No)",
-                        width=96,
-                        height=22,
-                        fg_color=p.accent_jade,
-                        text_color="#071510",
-                        font=self.fonts["caption"],
-                        command=lambda it=item: self._on_fix_single_catalog_issue(it),
-                    ).pack(side="right", padx=8, pady=4)
-        ctk.CTkFrame(icard, height=6, fg_color="transparent").pack()
-
-        # Built-In Known Bugs & Issues Intelligence Database Card
-        db_card = ctk.CTkFrame(
-            self.scanner_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        db_card.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            db_card,
-            text=f"Built-In Known Bugs & Issues Database ({len(KNOWN_ISSUES_DB)} Intelligence Signatures)",
-            font=self.fonts["body_bold"],
-            text_color=p.accent_jade,
-        ).pack(anchor="w", padx=14, pady=(10, 4))
-        for rule in KNOWN_ISSUES_DB:
-            rrow = ctk.CTkFrame(db_card, fg_color=p.bg_elevated, corner_radius=7)
-            rrow.pack(fill="x", padx=14, pady=2)
-            ctk.CTkLabel(
-                rrow,
-                text=f"[{rule.category.upper()} · {rule.safety_tier}] {rule.title} — {rule.explanation}",
-                font=self.fonts["small"],
-                text_color=p.text_secondary,
-                wraplength=self._content_wrap(110),
-                justify="left",
-                anchor="w",
-            ).pack(fill="x", padx=10, pady=4)
-        ctk.CTkFrame(db_card, height=6, fg_color="transparent").pack()
+        render_scanner_page(self)
 
     def _on_toggle_scanner_setting(self, attr: str, value, label: str) -> None:
         setattr(self.config_obj, attr, value)
@@ -6982,27 +6535,9 @@ class AstraCradleApp(ctk.CTk):
     # Page 7 (Ctrl+9): ProBalance, Auto-Revert App Rules & Interrupt/DPC Guard
     # ------------------------------------------------------------------
     def _build_probalance_page(self) -> None:
-        root = self.pages["probalance"]
-        root.grid_rowconfigure(1, weight=1)
-        root.grid_columnconfigure(0, weight=1)
+        from .pages.probalance_page import build_probalance_page
 
-        bar = ctk.CTkFrame(root, fg_color="transparent")
-        bar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        self.pb_seg = ctk.CTkSegmentedButton(
-            bar,
-            values=["ProBalance Engine", "Auto-Revert App Rules", "Interrupt & DPC Guard"],
-            font=self.fonts["small"],
-            command=self._on_pb_tab,
-        )
-        self.pb_seg.set(self.current_pb_tab)
-        self.pb_seg.pack(fill="x", expand=True)
-        attach_tooltip(
-            self.pb_seg,
-            "Switch between ProBalance CPU Hog Restraint, Auto-Reverted App Profiles, and Interrupt/DPC Latency Guard.",
-            self.palette,
-        )
-        self.pb_body = ctk.CTkScrollableFrame(root, fg_color="transparent")
-        self.pb_body.grid(row=1, column=0, sticky="nsew")
+        build_probalance_page(self)
 
     def _on_pb_tab(self, name: str) -> None:
         self.current_pb_tab = name
@@ -7011,317 +6546,9 @@ class AstraCradleApp(ctk.CTk):
         self._render_probalance_page()
 
     def _render_probalance_page(self) -> None:
-        for c in self.pb_body.winfo_children():
-            c.destroy()
-        if self.current_pb_tab == "ProBalance Engine":
-            self._render_probalance_tab()
-        elif self.current_pb_tab == "Auto-Revert App Rules":
-            self._render_app_rules_tab()
-        else:
-            self._render_latency_guard_tab()
+        from .pages.probalance_page import render_probalance_page
 
-    def _render_probalance_tab(self) -> None:
-        p = self.palette
-        card = ctk.CTkFrame(
-            self.pb_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        card.pack(fill="x", pady=(0, 8))
-        hdr = ctk.CTkFrame(card, fg_color="transparent")
-        hdr.pack(fill="x", padx=14, pady=(10, 6))
-        ctk.CTkLabel(
-            hdr,
-            text="ProBalance Foreground Boost & Dynamic Background Restraint",
-            font=self.fonts["body_bold"],
-        ).pack(side="left")
-
-        pb_on_var = tk.BooleanVar(value=self.config_obj.probalance_enabled)
-        ctk.CTkSwitch(
-            hdr,
-            text="Enable ProBalance",
-            variable=pb_on_var,
-            progress_color=p.accent_jade,
-            font=self.fonts["caption"],
-            command=lambda: (
-                setattr(self.config_obj, "probalance_enabled", bool(pb_on_var.get())),
-                self.cfg_mgr.save(self.config_obj),
-                self.show_toast(f"ProBalance {'ENABLED' if pb_on_var.get() else 'DISABLED'}."),
-                self._render_probalance_page(),
-            ),
-        ).pack(side="right")
-
-        ctrl = ctk.CTkFrame(card, fg_color="transparent")
-        ctrl.pack(fill="x", padx=14, pady=(0, 10))
-        ctk.CTkLabel(ctrl, text="Restrain non-protected background hogs above CPU %:", font=self.fonts["small"]).pack(
-            side="left"
-        )
-        thresh_ent = ctk.CTkEntry(ctrl, width=68)
-        thresh_ent.insert(0, str(int(self.config_obj.probalance_cpu_threshold)))
-        thresh_ent.pack(side="left", padx=8)
-        fg_var = tk.BooleanVar(value=self.config_obj.probalance_boost_foreground)
-        ctk.CTkCheckBox(ctrl, text="Boost Foreground App Priority", variable=fg_var, font=self.fonts["caption"]).pack(
-            side="left", padx=8
-        )
-
-        def _save_pb_cfg() -> None:
-            try:
-                val = max(10.0, min(95.0, float(thresh_ent.get().strip() or "35")))
-            except ValueError:
-                val = 35.0
-            self.config_obj.probalance_cpu_threshold = val
-            self.config_obj.probalance_boost_foreground = bool(fg_var.get())
-            self.cfg_mgr.save(self.config_obj)
-            self.show_toast(f"Saved ProBalance threshold ({val:.0f}% CPU).")
-
-        ctk.CTkButton(
-            ctrl, text="Save Policy", width=96, height=26, fg_color=p.accent_cyan, text_color="#071217", font=self.fonts["caption"], command=_save_pb_cfg
-        ).pack(side="right", padx=4)
-        ctk.CTkButton(
-            ctrl,
-            text="Revert All Restraints",
-            width=136,
-            height=26,
-            fg_color=p.bg_elevated,
-            font=self.fonts["caption"],
-            command=lambda: (
-                self.show_toast(self.probalance.revert_all(self.config_obj, dry_run=bool(self.dry_run_var.get()))[1]),
-                self._render_probalance_page(),
-            ),
-        ).pack(side="right", padx=4)
-
-        # Active Restraint Ledger
-        rcard = ctk.CTkFrame(
-            self.pb_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        rcard.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            rcard,
-            text=f"Currently Restrained Background Processes ({len(self.probalance.restrained)})",
-            font=self.fonts["body_bold"],
-        ).pack(anchor="w", padx=14, pady=(10, 4))
-        if not self.probalance.restrained:
-            ctk.CTkLabel(
-                rcard,
-                text="Zero background processes currently restrained (protected OS processes are strictly immune).",
-                font=self.fonts["small"],
-                text_color=p.text_muted,
-            ).pack(anchor="w", padx=14, pady=(0, 10))
-        else:
-            for rec in self.probalance.restrained.values():
-                rrow = ctk.CTkFrame(rcard, fg_color=p.bg_elevated, corner_radius=8)
-                rrow.pack(fill="x", padx=14, pady=2)
-                ctk.CTkLabel(
-                    rrow,
-                    text=f"{rec.name} (PID {rec.pid}) · CPU {rec.cpu_percent:.1f}% · nice {rec.original_nice} -> {rec.applied_nice} · {rec.reason}",
-                    font=self.fonts["mono_small"],
-                ).pack(side="left", padx=10, pady=6)
-
-        # Recent Events
-        ecard = ctk.CTkFrame(
-            self.pb_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        ecard.pack(fill="x")
-        ctk.CTkLabel(ecard, text="Recent ProBalance & Auto-Revert Activity", font=self.fonts["body_bold"]).pack(
-            anchor="w", padx=14, pady=(10, 4)
-        )
-        for ev in (self.probalance.recent_events or ["No ProBalance events recorded yet."])[:10]:
-            ctk.CTkLabel(ecard, text=f"  • {ev}", font=self.fonts["mono_small"], text_color=p.text_secondary, wraplength=self._content_wrap(160), justify="left").pack(
-                anchor="w", padx=14, pady=1
-            )
-        ctk.CTkFrame(ecard, height=8, fg_color="transparent").pack()
-
-    def _render_app_rules_tab(self) -> None:
-        p = self.palette
-        card = ctk.CTkFrame(
-            self.pb_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        card.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            card,
-            text="Auto-Reverted Per-App Profiles (Escalate on Launch -> Cleanly Revert on Exit)",
-            font=self.fonts["body_bold"],
-        ).pack(anchor="w", padx=14, pady=(10, 4))
-
-        esc = self.probalance.active_escalation
-        esc_txt = (
-            f"ACTIVE ESCALATION: '{esc.matched_app}' (will revert to '{esc.prior_power_profile}' on exit)"
-            if esc
-            else "No temporary app escalation active right now."
-        )
-        ctk.CTkLabel(
-            card,
-            text=esc_txt,
-            font=self.fonts["mono_small"],
-            text_color=p.accent_jade if esc else p.text_muted,
-        ).pack(anchor="w", padx=14, pady=(0, 8))
-
-        for rule in self.probalance.load_rules():
-            row = ctk.CTkFrame(card, fg_color=p.bg_elevated, corner_radius=9)
-            row.pack(fill="x", padx=14, pady=3)
-            ctk.CTkLabel(
-                row,
-                text=f"App '{rule.app_pattern}' -> {rule.target_power_profile} (FG Boost: {rule.boost_foreground})\n{rule.notes}",
-                font=self.fonts["small"],
-                justify="left",
-                wraplength=self._content_wrap(260),
-                anchor="w",
-            ).pack(side="left", padx=10, pady=6)
-            if not rule.built_in:
-                ctk.CTkButton(
-                    row,
-                    text="Delete",
-                    width=64,
-                    height=26,
-                    fg_color=p.badge_crit_bg,
-                    text_color=p.badge_crit_fg,
-                    font=self.fonts["caption"],
-                    command=lambda rid=rule.rule_id: (self.probalance.delete_rule(rid), self._render_probalance_page()),
-                ).pack(side="right", padx=(4, 10), pady=6)
-
-        # Custom App Rule Creator
-        from ..core.config import SITUATION_PROFILES
-
-        add_row = ctk.CTkFrame(card, fg_color="transparent")
-        add_row.pack(fill="x", padx=14, pady=(8, 12))
-        pat_ent = ctk.CTkEntry(add_row, placeholder_text="Process name/keyword (e.g., obs, cyberpunk)", width=240)
-        pat_ent.pack(side="left", padx=(0, 6))
-        prof_var = tk.StringVar(value="Gaming / Low-Latency")
-        ctk.CTkOptionMenu(add_row, values=list(SITUATION_PROFILES.keys()), variable=prof_var, width=210).pack(
-            side="left", padx=4
-        )
-        fg_b = tk.BooleanVar(value=True)
-        ctk.CTkCheckBox(add_row, text="Boost FG", variable=fg_b, font=self.fonts["caption"]).pack(side="left", padx=6)
-
-        def _add_app_rule() -> None:
-            pat = pat_ent.get().strip() or "custom_game"
-            self.probalance.save_custom_rule(pat, prof_var.get(), boost_foreground=bool(fg_b.get()))
-            self.show_toast(f"Saved auto-revert rule for '{pat}'.")
-            self._render_probalance_page()
-
-        ctk.CTkButton(
-            add_row,
-            text="+ Save App Rule",
-            height=28,
-            fg_color=p.accent_cyan,
-            text_color="#071217",
-            font=self.fonts["caption"],
-            command=_add_app_rule,
-        ).pack(side="right")
-
-    def _render_latency_guard_tab(self) -> None:
-        p = self.palette
-        rep = self._last_latency_report or self.latency_guard.measure_dpc_latency(samples=16)
-        self._last_latency_report = rep
-
-        lcard = ctk.CTkFrame(
-            self.pb_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        lcard.pack(fill="x", pady=(0, 8))
-        lhdr = ctk.CTkFrame(lcard, fg_color="transparent")
-        lhdr.pack(fill="x", padx=14, pady=(10, 4))
-        ctk.CTkLabel(lhdr, text="DPC & Scheduler Timer Jitter Probe", font=self.fonts["body_bold"]).pack(side="left")
-        ctk.CTkButton(
-            lhdr,
-            text="Run DPC Latency Probe",
-            height=28,
-            fg_color=p.accent_cyan,
-            text_color="#071217",
-            font=self.fonts["caption"],
-            command=lambda: (
-                setattr(self, "_last_latency_report", self.latency_guard.measure_dpc_latency(samples=24)),
-                self.show_toast(f"Latency probe: p95={self._last_latency_report.p95_us} us ({self._last_latency_report.grade})"),
-                self._render_probalance_page(),
-            ),
-        ).pack(side="right")
-
-        ctk.CTkLabel(
-            lcard,
-            text=(
-                f"Grade: {rep.grade} · p50: {rep.p50_us} us · p95: {rep.p95_us} us · "
-                f"p99: {rep.p99_us} us · Max: {rep.max_us} us\n{rep.notes}"
-            ),
-            font=self.fonts["mono_small"],
-            text_color=p.accent_jade if rep.grade == "Clean" else p.accent_brass,
-            justify="left",
-        ).pack(anchor="w", padx=14, pady=(0, 8))
-
-        # Interrupt Affinity Policies
-        rcard = ctk.CTkFrame(
-            self.pb_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        rcard.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            rcard, text="Interrupt Affinity Policies (Move Noisy USB/NIC/Audio IRQs off Core 0)", font=self.fonts["body_bold"]
-        ).pack(anchor="w", padx=14, pady=(10, 6))
-        for rule in self.latency_guard.load_rules():
-            row = ctk.CTkFrame(rcard, fg_color=p.bg_elevated, corner_radius=8)
-            row.pack(fill="x", padx=14, pady=3)
-            ctk.CTkLabel(
-                row,
-                text=f"{rule.device_label} [{rule.irq_or_bus.upper()} -> Cores {rule.target_core_mask}]\n{rule.reason}",
-                font=self.fonts["small"],
-                justify="left",
-                wraplength=620,
-                anchor="w",
-            ).pack(side="left", padx=10, pady=6)
-            if not rule.built_in:
-                ctk.CTkButton(
-                    row,
-                    text="Delete",
-                    width=64,
-                    height=26,
-                    fg_color=p.badge_crit_bg,
-                    text_color=p.badge_crit_fg,
-                    font=self.fonts["caption"],
-                    command=lambda rid=rule.rule_id: (self.latency_guard.delete_rule(rid), self._render_probalance_page()),
-                ).pack(side="right", padx=(2, 8), pady=6)
-            ctk.CTkButton(
-                row,
-                text="Apply / Copy Cmd",
-                width=126,
-                height=26,
-                fg_color=p.accent_jade,
-                text_color="#071510",
-                font=self.fonts["caption"],
-                command=lambda rl=rule: self._on_apply_irq_rule(rl),
-            ).pack(side="right", padx=6, pady=6)
-
-        add_irq = ctk.CTkFrame(rcard, fg_color="transparent")
-        add_irq.pack(fill="x", padx=14, pady=(8, 12))
-        d_ent = ctk.CTkEntry(add_irq, placeholder_text="Device (e.g., USB DAC, Wi-Fi 7 NIC)", width=230)
-        d_ent.pack(side="left", padx=(0, 6))
-        bus_v = tk.StringVar(value="usb")
-        ctk.CTkOptionMenu(add_irq, values=["usb", "nic", "audio", "gpu", "nvme"], variable=bus_v, width=92).pack(
-            side="left", padx=4
-        )
-        mask_ent = ctk.CTkEntry(add_irq, placeholder_text="Cores (2-3)", width=90)
-        mask_ent.insert(0, "2-3")
-        mask_ent.pack(side="left", padx=4)
-
-        def _save_irq() -> None:
-            rl = self.latency_guard.save_custom_rule(d_ent.get() or "Custom Device", bus_v.get(), mask_ent.get() or "2-3")
-            self.show_toast(f"Saved IRQ policy '{rl.device_label}'.")
-            self._render_probalance_page()
-
-        ctk.CTkButton(
-            add_irq, text="+ Save IRQ Policy", height=28, fg_color=p.accent_cyan, text_color="#071217", font=self.fonts["caption"], command=_save_irq
-        ).pack(side="right")
-
-        # IRQ Table
-        icard = ctk.CTkFrame(
-            self.pb_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        icard.pack(fill="x")
-        ctk.CTkLabel(icard, text="Detected Hardware Interrupt Sources", font=self.fonts["body_bold"]).pack(
-            anchor="w", padx=14, pady=(10, 4)
-        )
-        for src in rep.irq_sources[:8]:
-            ctk.CTkLabel(
-                icard,
-                text=f"  • IRQ {src.irq} [{src.bus_hint.upper()}] {src.device} — {src.total_count:,} interrupts",
-                font=self.fonts["mono_small"],
-                text_color=p.text_secondary,
-            ).pack(anchor="w", padx=14, pady=1)
-        ctk.CTkFrame(icard, height=8, fg_color="transparent").pack()
+        render_probalance_page(self)
 
     def _on_apply_irq_rule(self, rule) -> None:
         _, msg, cmd = self.latency_guard.apply_rule(
@@ -7336,27 +6563,9 @@ class AstraCradleApp(ctk.CTk):
     # Page 8 (Ctrl+0): Autoruns Audit, Ghost Drivers & Thermal SPC Baselines
     # ------------------------------------------------------------------
     def _build_autoruns_page(self) -> None:
-        root = self.pages["autoruns"]
-        root.grid_rowconfigure(1, weight=1)
-        root.grid_columnconfigure(0, weight=1)
+        from .pages.autoruns_page import build_autoruns_page
 
-        bar = ctk.CTkFrame(root, fg_color="transparent")
-        bar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        self.auto_seg = ctk.CTkSegmentedButton(
-            bar,
-            values=["Autoruns & Services", "Ghost Driver Cleanup", "Thermal SPC Baselines"],
-            font=self.fonts["small"],
-            command=self._on_auto_tab,
-        )
-        self.auto_seg.set(self.current_auto_tab)
-        self.auto_seg.pack(fill="x", expand=True)
-        attach_tooltip(
-            self.auto_seg,
-            "Audit Startup/Scheduled Tasks/Services, clean Disconnected Ghost Drivers, and inspect Welford Thermal SPC Baselines.",
-            self.palette,
-        )
-        self.auto_body = ctk.CTkScrollableFrame(root, fg_color="transparent")
-        self.auto_body.grid(row=1, column=0, sticky="nsew")
+        build_autoruns_page(self)
 
     def _on_auto_tab(self, name: str) -> None:
         self.current_auto_tab = name
@@ -7365,81 +6574,9 @@ class AstraCradleApp(ctk.CTk):
         self._render_autoruns_page()
 
     def _render_autoruns_page(self) -> None:
-        for c in self.auto_body.winfo_children():
-            c.destroy()
-        if self.current_auto_tab == "Autoruns & Services":
-            self._render_autoruns_tab()
-        elif self.current_auto_tab == "Ghost Driver Cleanup":
-            self._render_ghosts_tab()
-        else:
-            self._render_thermal_spc_tab()
+        from .pages.autoruns_page import render_autoruns_page
 
-    def _render_autoruns_tab(self) -> None:
-        p = self.palette
-        hdr = ctk.CTkFrame(
-            self.auto_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        hdr.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            hdr, text="Autoruns Deep Audit (Startup, Scheduled Tasks, Services & Drivers)", font=self.fonts["body_bold"]
-        ).pack(side="left", padx=14, pady=10)
-        ctk.CTkButton(
-            hdr,
-            text="Refresh Audit",
-            height=28,
-            fg_color=p.accent_cyan,
-            text_color="#071217",
-            font=self.fonts["caption"],
-            command=lambda: (
-                setattr(self, "_last_autoruns", self.autoruns_auditor.scan_autoruns(self._active_adapter())),
-                self._render_autoruns_page(),
-            ),
-        ).pack(side="right", padx=14, pady=8)
-
-        if not self._last_autoruns:
-            self._last_autoruns = self.autoruns_auditor.scan_autoruns(self._active_adapter())
-
-        for ar in self._last_autoruns[:25]:
-            row = ctk.CTkFrame(
-                self.auto_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=9
-            )
-            row.pack(fill="x", pady=3)
-            make_badge(row, ar.category.upper(), p.bg_elevated, p.accent_cyan, self.fonts["caption"]).pack(
-                side="left", padx=(10, 6), pady=8
-            )
-            ctk.CTkLabel(
-                row,
-                text=f"{ar.name} ({ar.publisher_or_scope})\n{ar.plain_english}",
-                font=self.fonts["small"],
-                justify="left",
-                wraplength=self._content_wrap(270),
-                anchor="w",
-            ).pack(side="left", padx=6, pady=6)
-            if ar.can_toggle:
-                ctk.CTkButton(
-                    row,
-                    text="Disable (Undoable)",
-                    width=124,
-                    height=26,
-                    fg_color=p.badge_warn_bg,
-                    text_color=p.badge_warn_fg,
-                    font=self.fonts["caption"],
-                    command=lambda e=ar: self._on_toggle_autorun(e, False),
-                ).pack(side="right", padx=(4, 10))
-                if getattr(ar, "command_or_path", "") and Path(str(ar.command_or_path)).exists():
-                    ctk.CTkButton(
-                        row,
-                        text="Delay 45s",
-                        width=86,
-                        height=26,
-                        fg_color=p.bg_elevated,
-                        font=self.fonts["caption"],
-                        command=lambda p_str=str(ar.command_or_path): self.show_toast(
-                            self.startup_file_delay.delay_startup_entry(Path(p_str), 45)[1]
-                        ),
-                    ).pack(side="right", padx=2)
-            else:
-                make_badge(row, "READ-ONLY", p.bg_elevated, p.text_muted, self.fonts["caption"]).pack(side="right", padx=10)
+        render_autoruns_page(self)
 
     def _on_toggle_autorun(self, entry, enable: bool) -> None:
         _, msg = self.autoruns_auditor.toggle_autorun_entry(
@@ -7448,142 +6585,6 @@ class AstraCradleApp(ctk.CTk):
         self.show_toast(msg)
         self._last_autoruns = self.autoruns_auditor.scan_autoruns(self._active_adapter())
         self._render_autoruns_page()
-
-    def _render_ghosts_tab(self) -> None:
-        p = self.palette
-        hdr = ctk.CTkFrame(
-            self.auto_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        hdr.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            hdr, text="Ghost & Disconnected Device Driver Cleanup", font=self.fonts["body_bold"]
-        ).pack(side="left", padx=14, pady=10)
-        ctk.CTkButton(
-            hdr,
-            text="Scan Ghost Drivers",
-            height=28,
-            fg_color=p.accent_cyan,
-            text_color="#071217",
-            font=self.fonts["caption"],
-            command=lambda: (
-                setattr(self, "_last_ghosts", self.autoruns_auditor.scan_ghost_drivers()),
-                self.show_toast(f"Ghost driver scan complete: {len(self._last_ghosts)} item(s)."),
-                self._render_autoruns_page(),
-            ),
-        ).pack(side="right", padx=14, pady=8)
-
-        if not self._last_ghosts:
-            self._last_ghosts = self.autoruns_auditor.scan_ghost_drivers()
-
-        if not self._last_ghosts:
-            ctk.CTkLabel(
-                self.auto_body,
-                text="Zero disconnected or orphaned ghost drivers detected.",
-                font=self.fonts["body"],
-                text_color=p.accent_jade,
-            ).pack(pady=24)
-            return
-
-        for gh in self._last_ghosts[:20]:
-            row = ctk.CTkFrame(
-                self.auto_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=9
-            )
-            row.pack(fill="x", pady=3)
-            make_badge(row, gh.subsystem.upper(), p.badge_warn_bg, p.badge_warn_fg, self.fonts["caption"]).pack(
-                side="left", padx=10, pady=8
-            )
-            ctk.CTkLabel(
-                row,
-                text=f"{gh.name} [{gh.status}]\n{gh.plain_english} ({gh.reclaimable_note})",
-                font=self.fonts["small"],
-                justify="left",
-                wraplength=640,
-                anchor="w",
-            ).pack(side="left", padx=6, pady=6)
-            ctk.CTkButton(
-                row,
-                text="Clean / Advise",
-                width=110,
-                height=26,
-                fg_color=p.accent_jade,
-                text_color="#071510",
-                font=self.fonts["caption"],
-                command=lambda g=gh: (
-                    self.show_toast(
-                        self.autoruns_auditor.clean_ghost_driver(
-                            g, self._active_adapter(), dry_run=bool(self.dry_run_var.get())
-                        )[1]
-                    ),
-                    self._render_autoruns_page(),
-                ),
-            ).pack(side="right", padx=10)
-
-    def _render_thermal_spc_tab(self) -> None:
-        p = self.palette
-        card = ctk.CTkFrame(
-            self.auto_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        card.pack(fill="x", pady=(0, 8))
-        hdr = ctk.CTkFrame(card, fg_color="transparent")
-        hdr.pack(fill="x", padx=14, pady=(10, 6))
-        ctk.CTkLabel(
-            hdr,
-            text="Workload-Aware Thermal Baselines & Welford Online SPC (3-Sigma Drift)",
-            font=self.fonts["body_bold"],
-        ).pack(side="left")
-        ctk.CTkButton(
-            hdr,
-            text="Reset Baselines",
-            height=26,
-            fg_color=p.badge_crit_bg,
-            text_color=p.badge_crit_fg,
-            font=self.fonts["caption"],
-            command=lambda: (self.thermal_spc.reset_baselines(), self.show_toast("Reset thermal SPC baselines."), self._render_autoruns_page()),
-        ).pack(side="right", padx=(4, 0))
-        ctk.CTkButton(
-            hdr,
-            text="Sample Current Tier",
-            height=26,
-            fg_color=p.accent_cyan,
-            text_color="#071217",
-            font=self.fonts["caption"],
-            command=self._on_sample_thermal_spc,
-        ).pack(side="right", padx=4)
-
-        baselines = self.thermal_spc.load_baselines()
-        for tier, wb in baselines.items():
-            row = ctk.CTkFrame(card, fg_color=p.bg_elevated, corner_radius=8)
-            row.pack(fill="x", padx=14, pady=3)
-            make_badge(row, tier.upper(), p.bg_card, p.accent_cyan, self.fonts["caption"]).pack(side="left", padx=10, pady=7)
-            ctk.CTkLabel(
-                row,
-                text=(
-                    f"Samples: {wb.count} · Mean Temp: {wb.mean_temp_c:.1f} C (±{wb.std_temp_c:.2f} C) · "
-                    f"UCL: {wb.ucl_temp_c:.1f} C · Mean CPU: {wb.mean_cpu_pct:.1f}%"
-                ),
-                font=self.fonts["mono_small"],
-            ).pack(side="left", padx=8)
-
-        acard = ctk.CTkFrame(
-            self.auto_body, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        acard.pack(fill="x")
-        ctk.CTkLabel(acard, text="Detected Thermal / Power SPC Anomalies", font=self.fonts["body_bold"]).pack(
-            anchor="w", padx=14, pady=(10, 4)
-        )
-        if not self.thermal_spc.anomalies:
-            ctk.CTkLabel(
-                acard, text="All workloads operating within normal Welford SPC control limits.", font=self.fonts["small"], text_color=p.accent_jade
-            ).pack(anchor="w", padx=14, pady=(0, 10))
-        else:
-            for an in self.thermal_spc.anomalies[:8]:
-                ctk.CTkLabel(
-                    acard,
-                    text=f"  • [{an.severity.upper()}] {an.summary}",
-                    font=self.fonts["mono_small"],
-                    text_color=p.accent_coral if an.severity == "critical" else p.accent_brass,
-                ).pack(anchor="w", padx=14, pady=2)
-            ctk.CTkFrame(acard, height=8, fg_color="transparent").pack()
 
     def _on_sample_thermal_spc(self) -> None:
         snap = self.latest_snapshot
@@ -7823,222 +6824,14 @@ class AstraCradleApp(ctk.CTk):
     # Page 6: Forensic Journal, Crash Post-Mortem, Self-Heal & Rollback Vault
     # ------------------------------------------------------------------
     def _build_safeguards_page(self) -> None:
-        self.safeguards_scroll = ctk.CTkScrollableFrame(self.pages["safeguards"], fg_color="transparent")
-        self.safeguards_scroll.pack(fill="both", expand=True)
+        from .pages.safeguards_page import build_safeguards_page
+
+        build_safeguards_page(self)
 
     def _render_safeguards(self) -> None:
-        p = self.palette
-        for c in self.safeguards_scroll.winfo_children():
-            c.destroy()
+        from .pages.safeguards_page import render_safeguards_page
 
-        # 0. Paste-Ready Forensic & Crash Log Export Card
-        exp_card = ctk.CTkFrame(
-            self.safeguards_scroll, fg_color=p.bg_card, border_width=1, border_color=p.accent_cyan, corner_radius=12
-        )
-        exp_card.pack(fill="x", pady=(0, 10))
-        ehdr = ctk.CTkFrame(exp_card, fg_color="transparent")
-        ehdr.pack(fill="x", padx=14, pady=(10, 4))
-        ctk.CTkLabel(
-            ehdr,
-            text="Forensic & Crash Vault Log Export (Paste-Ready for Fixes)",
-            font=self.fonts["section"],
-            text_color=p.accent_cyan,
-        ).pack(side="left")
-        ctk.CTkButton(
-            ehdr,
-            text="Export Full AI Zip Bundle",
-            height=28,
-            corner_radius=7,
-            fg_color=p.bg_elevated,
-            hover_color=p.border_strong,
-            font=self.fonts["caption"],
-            command=self.on_export_ai_diagnostic_bundle,
-        ).pack(side="right", padx=(4, 0))
-        ctk.CTkButton(
-            ehdr,
-            text="Save Log File As...",
-            height=28,
-            corner_radius=7,
-            fg_color=p.bg_elevated,
-            hover_color=p.border_strong,
-            font=self.fonts["caption"],
-            command=lambda: self.on_export_forensic_crash_log(save_as=True),
-        ).pack(side="right", padx=4)
-        ctk.CTkButton(
-            ehdr,
-            text="Export & Copy Paste-Ready Log",
-            height=28,
-            corner_radius=7,
-            fg_color=p.accent_jade,
-            hover_color=p.accent_jade_hover,
-            text_color="#071510",
-            font=self.fonts["body_bold"],
-            command=lambda: self.on_export_forensic_crash_log(save_as=False),
-        ).pack(side="right", padx=4)
-
-        latest_export_p = self.cfg_mgr.base_dir / "exports" / "AstraCradle_Crash_Forensic_Log_latest.txt"
-        ctk.CTkLabel(
-            exp_card,
-            text=(
-                f"Creates a clean, self-contained crash + forensic log at {latest_export_p} "
-                "and copies it straight to your clipboard so you can paste it directly into chat for instant troubleshooting."
-            ),
-            font=self.fonts["small"],
-            text_color=p.text_secondary,
-            wraplength=self._content_wrap(90),
-            justify="left",
-        ).pack(anchor="w", padx=14, pady=(0, 8))
-
-        # 1. Self-Heal & Crash Post-Mortem Bar
-        sh_hdr = ctk.CTkFrame(
-            self.safeguards_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        sh_hdr.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            sh_hdr, text="7-Invariant Self-Heal & Crash Post-Mortem Analyzer", font=self.fonts["section"]
-        ).pack(side="left", padx=14, pady=12)
-        ctk.CTkButton(
-            sh_hdr,
-            text="Simulate Crash & Diagnose",
-            height=30,
-            corner_radius=7,
-            fg_color=p.badge_crit_bg,
-            hover_color=p.accent_coral,
-            text_color=p.badge_crit_fg,
-            font=self.fonts["small"],
-            command=self.on_simulate_crash,
-        ).pack(side="right", padx=(4, 14), pady=10)
-        ctk.CTkButton(
-            sh_hdr,
-            text="Simulate Config Fault",
-            height=30,
-            corner_radius=7,
-            fg_color=p.accent_brass,
-            hover_color="#B8934F",
-            text_color="#120E06",
-            font=self.fonts["small"],
-            command=self.on_simulate_self_heal,
-        ).pack(side="right", padx=4, pady=10)
-        ctk.CTkButton(
-            sh_hdr,
-            text="Verify & Self-Audit",
-            height=30,
-            corner_radius=7,
-            fg_color=p.accent_jade,
-            hover_color=p.accent_jade_hover,
-            text_color="#071510",
-            font=self.fonts["small"],
-            command=self.on_run_self_heal,
-        ).pack(side="right", padx=4, pady=10)
-
-        for ev in (self.latest_self_heal or self.self_heal.load_ledger()[:7])[:7]:
-            row = ctk.CTkFrame(
-                self.safeguards_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=9
-            )
-            row.pack(fill="x", pady=2)
-            bg, fg = (p.badge_warn_bg, p.badge_warn_fg) if ev.repaired_automatically else (p.badge_safe_bg, p.badge_safe_fg)
-            make_badge(row, ev.status.upper(), bg, fg, self.fonts["caption"]).pack(side="left", padx=10, pady=7)
-            ctk.CTkLabel(row, text=ev.check_name, font=self.fonts["body_bold"]).pack(side="left", padx=6)
-            ctk.CTkLabel(
-                row, text=ev.details, font=self.fonts["small"], text_color=p.text_secondary, wraplength=500, justify="left"
-            ).pack(side="right", padx=12, pady=7)
-
-        # 2. Forensic Audit Findings & Log Stream (WHAT / HOW / WHY)
-        fj_hdr = ctk.CTkFrame(
-            self.safeguards_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        fj_hdr.pack(fill="x", pady=(12, 6))
-        ctk.CTkLabel(
-            fj_hdr, text="Forensic Journal (Everything Logged: What, How & Why + Self-Audit)", font=self.fonts["section"]
-        ).pack(side="left", padx=14, pady=10)
-
-        for af in self.latest_audit[:3]:
-            arow = ctk.CTkFrame(
-                self.safeguards_scroll, fg_color=p.bg_elevated, border_width=1, border_color=p.border_subtle, corner_radius=9
-            )
-            arow.pack(fill="x", pady=3)
-            make_badge(
-                arow,
-                f"AUDIT: {af.severity.upper()}",
-                p.badge_safe_bg if af.severity == "ok" else p.badge_warn_bg,
-                p.badge_safe_fg if af.severity == "ok" else p.badge_warn_fg,
-                self.fonts["caption"],
-            ).pack(side="left", padx=10, pady=8)
-            ctk.CTkLabel(arow, text=f"{af.title} — {af.explanation}", font=self.fonts["small"], wraplength=self._content_wrap(240), justify="left").pack(
-                side="left", padx=6, pady=6
-            )
-
-        for fe in self.journal.read_entries(limit=10, newest_first=True):
-            frow = ctk.CTkFrame(
-                self.safeguards_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=8
-            )
-            frow.pack(fill="x", pady=2)
-            ctk.CTkLabel(
-                frow,
-                text=f"[{fe.timestamp}] {fe.component}.{fe.action} ({fe.outcome.upper()})\nHOW: {fe.how}  |  WHY: {fe.why}",
-                font=self.fonts["mono_small"],
-                text_color=p.text_secondary,
-                justify="left",
-                wraplength=self._content_wrap(150),
-                anchor="w",
-            ).pack(fill="x", padx=12, pady=6)
-
-        # 3. Rollback & Quarantine Vault
-        q_bytes, q_files = self.rollback_mgr.quarantine_stats()
-        rb_hdr = ctk.CTkFrame(
-            self.safeguards_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
-        )
-        rb_hdr.pack(fill="x", pady=(12, 6))
-        ctk.CTkLabel(
-            rb_hdr, text=f"Quarantine & Rollback Vault ({q_files} files, {format_bytes(q_bytes)})", font=self.fonts["section"]
-        ).pack(side="left", padx=14, pady=10)
-        ctk.CTkButton(
-            rb_hdr,
-            text="Prune Expired",
-            height=28,
-            corner_radius=6,
-            fg_color=p.bg_elevated,
-            font=self.fonts["small"],
-            command=lambda: self._run_single_action("prune_quarantine"),
-        ).pack(side="right", padx=14, pady=8)
-
-        for entry in self.rollback_mgr.load_entries()[:12]:
-            erow = ctk.CTkFrame(
-                self.safeguards_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=9
-            )
-            erow.pack(fill="x", pady=2)
-            make_badge(
-                erow,
-                "DRY RUN" if entry.dry_run else entry.status.upper(),
-                p.badge_info_bg if entry.dry_run else p.badge_safe_bg,
-                p.badge_info_fg if entry.dry_run else p.badge_safe_fg,
-                self.fonts["caption"],
-            ).pack(side="left", padx=10, pady=7)
-            ctk.CTkLabel(erow, text=f"{entry.title} — {entry.summary}", font=self.fonts["small"]).pack(side="left", padx=6)
-            if not entry.dry_run and entry.status == "applied" and entry.quarantine_paths:
-                ctk.CTkButton(
-                    erow,
-                    text="Shred",
-                    width=64,
-                    height=26,
-                    corner_radius=6,
-                    fg_color=p.badge_crit_bg,
-                    hover_color=p.accent_coral,
-                    text_color=p.badge_crit_fg,
-                    font=self.fonts["caption"],
-                    command=lambda eid=entry.entry_id: self.on_shred_entry(eid),
-                ).pack(side="right", padx=(2, 10), pady=6)
-                ctk.CTkButton(
-                    erow,
-                    text="Restore / Undo",
-                    width=106,
-                    height=26,
-                    corner_radius=6,
-                    fg_color=p.accent_cyan,
-                    text_color="#071217",
-                    font=self.fonts["caption"],
-                    command=lambda eid=entry.entry_id: self.on_rollback_entry(eid),
-                ).pack(side="right", padx=(6, 2), pady=6)
+        render_safeguards_page(self)
 
     # ------------------------------------------------------------------
     # Page 7: Universal Settings, Plugins & Seamless Updater
@@ -10528,18 +9321,24 @@ class AstraCradleApp(ctk.CTk):
 
         def _worker() -> None:
             try:
+                from ..core.safe_fix_pipeline import SafeFixPipeline
+
                 adapter = self._active_adapter()
                 pre_snap = pre_snap_cached or self.telemetry.collect(adapter, include_dns=False, include_process_details=False)
                 baseline = self.autopilot.capture_proof_baseline(pre_snap, pre_score)
-                _, summary, notes = self.safe_fixer.run_fix_everything_safe(
-                    adapter,
-                    self.config_obj,
-                    dry_run=dry_now,
+                pipe = SafeFixPipeline(
+                    self.cfg_mgr,
+                    self.journal,
+                    executor=self.executor,
+                    rollback_mgr=self.rollback_mgr,
+                    safe_fixer=self.safe_fixer,
+                    ram_standby_mgr=getattr(self, "ram_standby_mgr", None),
                 )
+                fix_res = pipe.run(adapter, self.config_obj, dry_run=dry_now)
                 post_snap = self.telemetry.collect(adapter, include_dns=False, include_process_details=False)
                 post_rep = self.diagnostics.run_scan(post_snap, adapter, self.config_obj)
                 proof = self.autopilot.compare_proof_scorecard("Fix Everything Safe", baseline, post_snap, post_rep.health_score)
-                self._ui_queue.put(("fix_safe_done", summary, proof.summary, notes))
+                self._ui_queue.put(("fix_safe_done", fix_res["summary"], proof.summary, fix_res["notes"]))
             except Exception as exc:
                 self._ui_queue.put(("fix_safe_err", str(exc)))
 

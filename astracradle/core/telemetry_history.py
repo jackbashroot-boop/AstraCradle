@@ -25,6 +25,27 @@ class GpuTelemetry:
     vram_total_mb: float | None
     temperature_c: float | None
     throttling_reason: str | None
+    fan_percent: float | None = None
+    power_draw_w: float | None = None
+    gpu_clock_mhz: float | None = None
+    mem_clock_mhz: float | None = None
+
+    def to_live_dict(self) -> dict[str, object]:
+        if not self.available:
+            return {}
+        return {
+            "available": True,
+            "name": self.name,
+            "temp_c": round(float(self.temperature_c), 1) if self.temperature_c is not None else None,
+            "fan_percent": self.fan_percent,
+            "power_draw_w": round(float(self.power_draw_w), 1) if self.power_draw_w is not None else None,
+            "gpu_clock_mhz": self.gpu_clock_mhz,
+            "mem_clock_mhz": self.mem_clock_mhz,
+            "vram_used_mb": self.vram_used_mb,
+            "vram_total_mb": self.vram_total_mb,
+            "utilization_percent": self.utilization_percent,
+            "throttling_reason": self.throttling_reason,
+        }
 
 
 @dataclass
@@ -56,7 +77,7 @@ class GpuTelemetryCollector:
                 proc = subprocess.run(
                     [
                         cls._nvidia_bin,
-                        "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,clocks_throttle_reasons.hw_thermal_slowdown",
+                        "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,clocks_throttle_reasons.hw_thermal_slowdown,fan.speed,power.draw,clocks.current.graphics,clocks.current.memory",
                         "--format=csv,noheader,nounits",
                     ],
                     capture_output=True,
@@ -68,8 +89,13 @@ class GpuTelemetryCollector:
                     parts = [p.strip() for p in proc.stdout.strip().splitlines()[0].split(",")]
                     if len(parts) >= 5:
                         def _f(idx: int) -> float | None:
+                            if idx >= len(parts):
+                                return None
+                            val = parts[idx]
+                            if not val or val.startswith("["):
+                                return None
                             try:
-                                return float(parts[idx])
+                                return float(val)
                             except Exception:
                                 return None
 
@@ -82,6 +108,10 @@ class GpuTelemetryCollector:
                             vram_total_mb=_f(3),
                             temperature_c=_f(4),
                             throttling_reason=throt,
+                            fan_percent=_f(6),
+                            power_draw_w=_f(7),
+                            gpu_clock_mhz=_f(8),
+                            mem_clock_mhz=_f(9),
                         )
                         cls._gpu_cache = (now_m, res_gpu)
                         return res_gpu
