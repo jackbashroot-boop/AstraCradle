@@ -1698,10 +1698,6 @@ class AstraCradleActionsMixin:
         self.show_toast(msg, color=self.palette.accent_jade if ok else self.palette.accent_brass)
         self._render_modules()
 
-    def _on_show_tv_setup(self, dev) -> None:
-        self._on_connect_protect_tv(dev)
-
-
     def on_setup_reboot_persistence(self) -> None:
         installed, _ = self.lifecycle.reboot_persistence_status()
         if installed:
