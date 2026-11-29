@@ -116,7 +116,7 @@ def test_extracted_ui_pages_and_app_delegation() -> None:
         assert callable(getattr(mod, build_fn))
         assert callable(getattr(mod, render_fn))
 
-    src = inspect.getsource(app_mod.AstraCradleApp)
+    src = inspect.getsource(app_mod.AstraCradleApp) + "\n" + inspect.getsource(app_mod.AstraCradleActionsMixin)
     assert "_sidebar_group_labels" in src
     assert "SafeFixPipeline" in src
     assert "build_probalance_page" in src

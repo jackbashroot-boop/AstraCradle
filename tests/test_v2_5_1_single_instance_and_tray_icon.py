@@ -1152,7 +1152,11 @@ def test_first_load_windows_lag_fixes_and_pnp_throttle() -> None:
     from astracradle.core.usb_guard import UsbAndPeripheralGuard
 
     repo_root = Path(__file__).resolve().parents[1]
-    app_txt = (repo_root / "astracradle" / "ui" / "app.py").read_text(encoding="utf-8")
+    app_txt = (
+        (repo_root / "astracradle" / "ui" / "app.py").read_text(encoding="utf-8")
+        + "\n"
+        + (repo_root / "astracradle" / "ui" / "actions_mixin.py").read_text(encoding="utf-8")
+    )
     dash_txt = (repo_root / "astracradle" / "ui" / "pages" / "dashboard_snapshot.py").read_text(encoding="utf-8")
     usb_txt = (repo_root / "astracradle" / "core" / "usb_guard.py").read_text(encoding="utf-8")
 
@@ -3308,7 +3312,13 @@ def test_update_preserves_live_user_settings_and_auto_restarts(monkeypatch) -> N
         assert reloaded.github_check_interval_min == 45
 
         ui_dir = Path(__file__).resolve().parents[1] / "astracradle" / "ui"
-        app_src = (ui_dir / "app.py").read_text(encoding="utf-8") + "\n" + (ui_dir / "pages" / "settings_page.py").read_text(encoding="utf-8")
+        app_src = (
+            (ui_dir / "app.py").read_text(encoding="utf-8")
+            + "\n"
+            + (ui_dir / "actions_mixin.py").read_text(encoding="utf-8")
+            + "\n"
+            + (ui_dir / "pages" / "settings_page.py").read_text(encoding="utf-8")
+        )
         assert "self.single_instance.release()" in app_src
         assert "self.after(350, self.restart_application)" in app_src
         assert "self.tray.stop()" in app_src and "os._exit(0)" in app_src

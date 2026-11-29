@@ -50,8 +50,13 @@ def sync_version_strings(version: str) -> list[str]:
             new = re.sub(r'(__version__\s*=\s*")([^"]+)(")', rf"\g<1>{version}\3", orig)
         elif rel == "pyproject.toml":
             new = re.sub(r'(^version\s*=\s*")([^"]+)(")', rf"\g<1>{version}\3", orig, flags=re.MULTILINE)
-        elif rel in ("packaging/winget/astracradle.yaml", "packaging/homebrew/astracradle.rb", "packaging/linux/PKGBUILD"):
-            new = re.sub(r"(v?)\d+\.\d+\.\d+", rf"\g<1>{version}", orig)
+        elif rel == "packaging/winget/astracradle.yaml":
+            new = re.sub(r"(^PackageVersion:\s*)\d+\.\d+\.\d+", rf"\g<1>{version}", orig, flags=re.MULTILINE)
+            new = re.sub(r"(/releases/download/v)\d+\.\d+\.\d+/", rf"\g<1>{version}/", new)
+        elif rel == "packaging/homebrew/astracradle.rb":
+            new = re.sub(r'(^\s*version\s+")[^"]+(")', rf"\g<1>{version}\2", orig, flags=re.MULTILINE)
+        elif rel == "packaging/linux/PKGBUILD":
+            new = re.sub(r"(^pkgver=)\d+\.\d+\.\d+", rf"\g<1>{version}", orig, flags=re.MULTILINE)
         else:
             # Replace AstraCradle vX.Y.Z / AstraCradle-vX.Y.Z occurrences cleanly without touching Python min version 3.10
             new = re.sub(r"(AstraCradle[- ]v)\d+\.\d+\.\d+", rf"\g<1>{version}", orig)

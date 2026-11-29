@@ -39,13 +39,78 @@ Filename: "{{app}}\\AstraCradle.exe"; Parameters: "--uninstall"; RunOnceId: "Ast
 
 MACOS_DMG_SCRIPT = f"""#!/usr/bin/env bash
 set -euo pipefail
-# Build AstraCradle macOS .app bundle + compressed .dmg image
+# Build AstraCradle macOS .app bundle + optional codesign/notarize + compressed .dmg image
 cd "$(dirname "$0")/../.."
 python3 packaging/build_standalone.py --onedir
 mkdir -p dist/dmg_root
-cp -R dist/AstraCradle.app dist/dmg_root/ || cp -R dist/AstraCradle dist/dmg_root/
+APP_TARGET="dist/AstraCradle.app"
+if [ ! -d "$APP_TARGET" ]; then
+  APP_TARGET="dist/AstraCradle"
+fi
+
+if [ -n "${{APPLE_SIGN_IDENTITY:-}}" ]; then
+  echo "[codesign] Signing $APP_TARGET with identity $APPLE_SIGN_IDENTITY..."
+  codesign --deep --force --verify --verbose --options runtime --sign "$APPLE_SIGN_IDENTITY" "$APP_TARGET"
+else
+  echo "[codesign] Unsigned local build (set APPLE_SIGN_IDENTITY to sign for Gatekeeper)."
+fi
+
+cp -R "$APP_TARGET" dist/dmg_root/
 ln -sfn /Applications dist/dmg_root/Applications
-hdiutil create -volname "AstraCradle v{__version__}" -srcfolder dist/dmg_root -ov -format UDZO "dist/AstraCradle-v{__version__}-macOS.dmg"
+DMG_OUT="dist/AstraCradle-v{__version__}-macOS.dmg"
+hdiutil create -volname "AstraCradle v{__version__}" -srcfolder dist/dmg_root -ov -format UDZO "$DMG_OUT"
+
+if [ -n "${{APPLE_SIGN_IDENTITY:-}}" ]; then
+  codesign --force --verify --verbose --sign "$APPLE_SIGN_IDENTITY" "$DMG_OUT"
+  if [ -n "${{APPLE_NOTARY_KEYCHAIN_PROFILE:-}}" ]; then
+    echo "[notary] Submitting $DMG_OUT via notarytool profile..."
+    xcrun notarytool submit "$DMG_OUT" --keychain-profile "$APPLE_NOTARY_KEYCHAIN_PROFILE" --wait
+    xcrun stapler staple "$DMG_OUT"
+  elif [ -n "${{APPLE_ID:-}}" ] && [ -n "${{APPLE_TEAM_ID:-}}" ] && [ -n "${{APPLE_APP_PASSWORD:-}}" ]; then
+    echo "[notary] Submitting $DMG_OUT via Apple ID credentials..."
+    xcrun notarytool submit "$DMG_OUT" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+    xcrun stapler staple "$DMG_OUT"
+  else
+    echo "[notary] Signed without notarization (set APPLE_NOTARY_KEYCHAIN_PROFILE or APPLE_ID/APPLE_TEAM_ID/APPLE_APP_PASSWORD to notarize)."
+  fi
+fi
+"""
+
+
+WINDOWS_SIGN_SCRIPT = f"""# Optional Windows Authenticode signing helper for AstraCradle v{__version__}
+# Set ASTRACRADLE_WIN_CERT_PFX (and optionally ASTRACRADLE_WIN_CERT_PASSWORD) before running.
+$ErrorActionPreference = "Stop"
+$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\\..")
+$Targets = @(
+    (Join-Path $RepoRoot "dist\\AstraCradle\\AstraCradle.exe"),
+    (Join-Path $RepoRoot "dist\\AstraCradle-Setup-v{__version__}.exe")
+) | Where-Object {{ Test-Path $_ }}
+
+if (-not $env:ASTRACRADLE_WIN_CERT_PFX) {{
+    Write-Host "[signtool] Unsigned local build (set ASTRACRADLE_WIN_CERT_PFX to sign against SmartScreen)."
+    exit 0
+}}
+
+$SignTool = Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+if (-not $SignTool) {{
+    $KitRoot = "${{env:ProgramFiles(x86)}}\\Windows Kits\\10\\bin"
+    if (Test-Path $KitRoot) {{
+        $SignTool = Get-ChildItem -Path $KitRoot -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+            Where-Object {{ $_.FullName -match "x64" }} | Select-Object -First 1 -ExpandProperty FullName
+    }}
+}}
+if (-not $SignTool) {{ throw "signtool.exe not found in PATH or Windows Kits 10." }}
+
+foreach ($File in $Targets) {{
+    Write-Host "[signtool] Signing $File..."
+    $Args = @("sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "/f", $env:ASTRACRADLE_WIN_CERT_PFX)
+    if ($env:ASTRACRADLE_WIN_CERT_PASSWORD) {{
+        $Args += @("/p", $env:ASTRACRADLE_WIN_CERT_PASSWORD)
+    }}
+    $Args += $File
+    & $SignTool @Args
+    if ($LASTEXITCODE -ne 0) {{ throw "signtool failed for $File" }}
+}}
 """
 
 
@@ -84,6 +149,7 @@ def generate_all(out_dir: Path | None = None) -> list[Path]:
         target / "AstraCradle.iss": INNO_SETUP_TEMPLATE,
         target / "build_macos_dmg.sh": MACOS_DMG_SCRIPT,
         target / "build_linux_appimage.sh": LINUX_APPIMAGE_SCRIPT,
+        target / "sign_windows.ps1": WINDOWS_SIGN_SCRIPT,
     }
     created: list[Path] = []
     for p, content in files.items():
