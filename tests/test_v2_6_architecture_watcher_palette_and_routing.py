@@ -239,3 +239,34 @@ def test_lazy_page_registry_recent_changes_and_command_palette() -> None:
     cmds = build_default_palette_commands(fake_app)  # type: ignore[arg-type]
     ids = {c.cmd_id for c in cmds}
     assert {"nav:peripherals", "action:bt_integrate", "action:shell_fish", "action:undo_recent"} <= ids
+
+
+def test_chat_blocks_off_scope_hallucinated_tool_calls_like_image_82() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        cm = ConfigManager(base_dir=pathlib.Path(td) / "astra")
+        j = ForensicJournal(cm)
+        hm = HermesAgentManager(cm, j)
+        cfg = AppConfig(hermes_enabled=True, hermes_mode="local_gpu", hermes_provider="ollama", hermes_model="qwen3:8b")
+        hm.ensure_hermes_home(cfg)
+
+        calls_seen: list[int] = [0]
+
+        def _fake_llm(_spec, _key, _msgs, _tools):
+            calls_seen[0] += 1
+            if calls_seen[0] == 1:
+                return "", [
+                    {"id": "c1", "function": {"name": "astra_wifi_check", "arguments": "{}"}},
+                    {"id": "c2", "function": {"name": "astra_av_and_peripherals", "arguments": '{"action":"connect_bt","device_id":""}'}},
+                ]
+            return "Recommended Channels: 5GHz Ch 149.", []
+
+        res = hm.run_prompt(
+            "Check my Wi-Fi channels and optimize if a cleaner channel is available.",
+            cfg,
+            llm_caller=_fake_llm,
+        )
+        assert res.ok is True
+        ran_names = [ev["tool"] for ev in res.tool_events]
+        assert "astra_wifi_check" in ran_names
+        assert "astra_av_and_peripherals" not in ran_names
+        assert "invalid" not in res.reply.lower()

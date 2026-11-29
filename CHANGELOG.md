@@ -16,6 +16,7 @@ All notable updates and fixes to **AstraCradle** (`v2.5.1+`) are documented here
 - Displays live and tracked Bluetooth device battery badges in **Clean & Protect → Smart TV, Bluetooth & Network Devices** and `python3 -m astracradle --scan-tv`.
 
 - Architectural & Reliability Upgrade (`v2.6`):
+  - Enforced strict selected-tool scope gating in `HermesAgentManager.chat()` so off-scope hallucinated tool calls (e.g., `astra_av_and_peripherals(connect_bt)` during a Wi-Fi channel check, `image-82.png`) are rejected cleanly without polluting `Tools Run` or asking for unrelated MAC addresses; `auto_wifi_opt` now passes `apply=True` when permitted.
   - Added `astracradle/core/runtime_utils.py`: bounded deduplicated `TaskRunner`, normalized `LC_ALL=C` + timeout-guarded `run_command()`, strict `validate_pkg_or_mod_name()` identifier allowlist for privileged driver installs, and rate-limited `log_suppressed()` forensic diagnostics.
   - Added `astracradle/core/peripheral_watcher.py`: event-driven `PeripheralHotplugWatcher` (`udevadm monitor` on Linux + cross-platform fallback) that automatically re-syncs saved PipeWire/Bluetooth profiles on plug-and-play and alerts on `<20%` Bluetooth battery.
   - Modularized `hermes_agent.py` by extracting `hermes_catalog.py` and `hermes_tools_av.py`, added uniform `dry_run=True` previews on mutating tools (`install_drivers`, `fix_usb_autosuspend`, `astra_system_updates`), and persisted `hermes_preferred_shell` (`bash` / `fish`).

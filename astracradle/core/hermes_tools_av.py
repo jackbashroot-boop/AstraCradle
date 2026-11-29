@@ -48,22 +48,36 @@ def execute_av_and_peripherals_tool(
         return pdi.integrate_device_natively(did, preferred_audio_profile=prof)
 
     if act == "connect_bt":
-        did = str(args.get("device_id") or "")
+        did = str(args.get("device_id") or "").strip()
         conn = bool(args.get("connect", True))
         if dry_run:
             return {"ok": True, "dry_run": True, "device_id": did, "action": "connect" if conn else "disconnect"}
         if perm == "read_only":
             return {"ok": False, "blocked": True, "error": "Bluetooth connect/disconnect blocked in Read-Only mode."}
+        if not did:
+            bt_devs = pdi.lan_tv_shield.scan_bluetooth_devices()
+            return {
+                "ok": False,
+                "error": "No device_id (Bluetooth MAC) specified. Inspect bluetooth_devices below instead of guessing or asking for a MAC.",
+                "bluetooth_devices": [{"name": d.name, "mac": d.mac, "connected": d.connected} for d in bt_devs],
+            }
         ok_c, msg_c = pdi.lan_tv_shield.connect_bluetooth_device(did, connect=conn)
         return {"ok": ok_c, "device_id": did, "message": msg_c}
 
     if act == "set_bt_audio_profile":
-        did = str(args.get("device_id") or "")
+        did = str(args.get("device_id") or "").strip()
         prof = str(args.get("profile") or "")
         if dry_run:
             return {"ok": True, "dry_run": True, "device_id": did, "target_profile": prof or "auto (best A2DP)"}
         if perm == "read_only":
             return {"ok": False, "blocked": True, "error": "Bluetooth audio profile switch blocked in Read-Only mode."}
+        if not did:
+            cards = pdi.list_bluetooth_audio_cards()
+            return {
+                "ok": False,
+                "error": "No Bluetooth device_id specified for profile switch.",
+                "available_audio_cards": [{"mac": m, "active_profile": c.active_profile, "profiles": c.available_profiles} for m, c in cards.items()],
+            }
         ok_p, msg_p = pdi.set_bluetooth_audio_profile(did, prof, set_default_sink=True)
         return {"ok": ok_p, "device_id": did, "message": msg_p}
 

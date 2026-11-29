@@ -6864,14 +6864,16 @@ class HermesAgentManager:
         if any(w in low for w in ("custom tool", "custom_tool", "forge", "macro", "combine", "automate", "workflow", "template", "playbook", "sop", "standard operating")):
             selected_names.update({"astra_custom_tool_forge", "astra_sop_templates"})
 
-        if any(w in low for w in ("scan", "fix", "autofix", "heal", "clean", "ram", "cpu", "gpu", "thermal", "temp", "fan", "probalance", "process", "kill", "startup", "autorun", "rollback", "undo", "dependency", "dependencies", "audio", "pipewire", "display", "usb", "bluetooth", "peripheral", "peripherals", "driver", "drivers", "headset", "headphone", "earbuds", "controller", "gamepad", "mouse", "keyboard", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus")):
+        if any(w in low for w in ("scan", "fix", "autofix", "heal", "cleanup", "ram", "cpu", "gpu", "thermal", "temp", "fan", "probalance", "process", "kill", "startup", "autorun", "rollback", "undo", "dependency", "dependencies", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus")) or re.search(r"\bclean\b", low):
             selected_names.update({
                 "astra_file_guardian", "cron_schedule", "astra_journal_and_crashes",
                 "astra_full_os_autofix", "astra_deep_scan", "astra_fix_safe", "astra_process_lookup", "astra_process_manage",
                 "astra_probalance_and_profile", "astra_startup_audit", "astra_self_heal_repair",
                 "astra_rollback_undo", "astra_dependencies", "astra_pc_usage_summary",
-                "astra_thermals_and_fans", "astra_av_and_peripherals", "shell_exec", "sudo_exec",
+                "astra_thermals_and_fans", "shell_exec", "sudo_exec",
             })
+        if any(w in low for w in ("audio", "pipewire", "pulseaudio", "display", "monitor", "usb", "bluetooth", "peripheral", "peripherals", "driver", "drivers", "headset", "headphone", "headphones", "earbuds", "speaker", "mic", "controller", "gamepad", "mouse", "keyboard", "stutter", "autosuspend", "battery", "below 20%", "integrate")):
+            selected_names.add("astra_av_and_peripherals")
         if any(w in low for w in ("wifi", "wi-fi", "network", "lan", "subnet", "dns", "internet", "ping", "remote", "phone", "iphone", "android", "watch", "tailscale", "adb", "astrabeam", "sunshine", "tv", "samsung", "lg", "roku", "chromecast", "sinkhole", "astrashield", "adblock", "youtube", "aim", "devices")):
             selected_names.update({"astra_wifi_check", "astra_wifi_optimize", "astra_lan_and_sinkhole", "astra_remote_tasks", "astra_services_and_storage"})
         if any(w in low for w in ("crash", "journal", "audit", "error", "warning", "fail", "service", "systemd", "port", "firewall", "disk", "smart", "ssd", "nvme", "storage", "diagnostic", "update", "updates", "upgrade", "pacman", "apt", "dnf", "flatpak", "firmware")):
@@ -8516,7 +8518,8 @@ class HermesAgentManager:
                     if any(k in low_p for k in ("wi-fi", "wifi", "channel", "wireless", "dns speed")):
                         _add_auto("auto_wifi", "astra_wifi_check", {})
                         if "optimize" in low_p:
-                            _add_auto("auto_wifi_opt", "astra_wifi_optimize", {})
+                            _can_apply_wifi = self._effective_permission_level(config) in ("standard_user", "sudo_with_prompt")
+                            _add_auto("auto_wifi_opt", "astra_wifi_optimize", {"apply": _can_apply_wifi})
                     if any(k in low_p for k in ("remote task", "paired mobile", "tailscale", "astrabeam", "adb")):
                         _add_auto("auto_rem", "astra_remote_tasks", {})
                         _add_auto("auto_svc", "astra_services_and_storage", {})
@@ -8575,6 +8578,10 @@ class HermesAgentManager:
                     break
 
                 messages.append({"role": "assistant", "content": content or "", "tool_calls": tool_calls})
+                allowed_tool_names = {
+                    str((t.get("function") or {}).get("name") or "")
+                    for t in tools
+                }
                 for tc in tool_calls:
                     if cancel_event is not None and cancel_event.is_set():
                         break
@@ -8585,6 +8592,24 @@ class HermesAgentManager:
                         parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
                     except Exception:
                         parsed_args = {}
+                    if allowed_tool_names and tname not in allowed_tool_names:
+                        off_scope_msg = {
+                            "ok": False,
+                            "ignored_off_scope": True,
+                            "error": (
+                                f"Tool '{tname}' is out of scope for this prompt. Do NOT call it or ask the user for unrelated IDs/MACs; "
+                                "answer directly from the relevant tool results already collected."
+                            ),
+                        }
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": str(tc.get("id") or f"call_{len(tool_events) + 1}"),
+                                "name": tname,
+                                "content": json.dumps(off_scope_msg),
+                            }
+                        )
+                        continue
                     if step_cb is not None:
                         try:
                             step_cb(f"⟳ Running {tname}...")
