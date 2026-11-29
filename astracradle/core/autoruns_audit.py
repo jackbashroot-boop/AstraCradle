@@ -480,3 +480,75 @@ class AutorunsAndGhostAuditor:
         )
         self.journal.log_event("AutorunsAudit", f"advise_{entry.driver_id}", msg, entry.plain_english, "ok")
         return True, msg
+
+    @staticmethod
+    def scan_orphan_packages() -> dict[str, object]:
+        """Stacer-style orphan package & unused runtime scanner (pacman/apt/flatpak/brew)."""
+        orphans: list[str] = []
+        manager = "none"
+        cleanup_cmd = ""
+        if platform.system() == "Linux":
+            if shutil.which("pacman"):
+                manager = "pacman"
+                cleanup_cmd = "sudo pacman -Rns $(pacman -Qtdq)"
+                try:
+                    p = subprocess.run(["pacman", "-Qtdq"], capture_output=True, text=True, timeout=4.0, check=False)
+                    orphans = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()][:60]
+                except Exception:
+                    pass
+            elif shutil.which("apt-get"):
+                manager = "apt"
+                cleanup_cmd = "sudo apt-get autoremove --purge"
+                try:
+                    p = subprocess.run(["apt-get", "-s", "autoremove"], capture_output=True, text=True, timeout=5.0, check=False)
+                    for ln in (p.stdout or "").splitlines():
+                        if ln.startswith("Remv "):
+                            orphans.append(ln.split()[1])
+                except Exception:
+                    pass
+            if shutil.which("flatpak"):
+                try:
+                    p = subprocess.run(["flatpak", "uninstall", "--unused", "--assumeyes", "--dry-run"], capture_output=True, text=True, timeout=4.0, check=False)
+                    for ln in (p.stdout or "").splitlines():
+                        s = ln.strip()
+                        if s and not s.startswith(("Info", "Nothing", "ID")):
+                            orphans.append(f"flatpak:{s.split()[0]}")
+                except Exception:
+                    pass
+        elif platform.system() == "Darwin" and shutil.which("brew"):
+            manager = "brew"
+            cleanup_cmd = "brew autoremove"
+        return {
+            "manager": manager,
+            "orphan_count": len(orphans),
+            "orphans": orphans[:40],
+            "cleanup_cmd": cleanup_cmd,
+        }
+
+    def toggle_systemd_service(
+        self,
+        unit_name: str,
+        enable: bool,
+        *,
+        user_scope: bool = True,
+        dry_run: bool = True,
+    ) -> tuple[bool, str]:
+        """Safely enables/disables a non-critical systemd unit with validation & dry-run preview."""
+        from .runtime_utils import validate_pkg_or_mod_name
+
+        u = unit_name.strip()
+        if not u or not validate_pkg_or_mod_name(u.replace("@", "").replace(".", "")):
+            return False, f"Invalid systemd unit name '{unit_name}'."
+        if u.lower().startswith(("systemd-", "dbus", "networkmanager", "gdm", "sddm", "lightdm")):
+            return False, f"Protected core system unit '{u}' cannot be disabled automatically."
+        act = "enable" if enable else "disable"
+        argv = ["systemctl"] + (["--user"] if user_scope else []) + [act, "--now", u]
+        if dry_run:
+            return True, f"[DRY RUN] Would run: {' '.join(argv)}"
+        if not user_scope and self.elevation is not None:
+            res = self.elevation.run_privileged(argv, reason=f"{act.title()} systemd unit {u}")
+            return res.ok, res.message
+        if shutil.which("systemctl"):
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=6.0, check=False)
+            return p.returncode == 0, (p.stdout or p.stderr or f"{act} {u} rc={p.returncode}").strip()
+        return False, "systemctl not available on this host."

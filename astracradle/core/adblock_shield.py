@@ -1422,3 +1422,63 @@ youtube.com##ytd-ad-slot-renderer, ytd-banner-promo-renderer, ytd-in-feed-ad-lay
             _, msg = self.disable_hosts_sinkhole()
             notes.append(msg)
         return notes
+
+    _SERVICE_DOMAINS: dict[str, tuple[str, ...]] = {
+        "tiktok": ("tiktok.com", "tiktokcdn.com", "musical.ly"),
+        "youtube": ("youtube.com", "googlevideo.com", "ytimg.com"),
+        "twitch": ("twitch.tv", "ttvnw.net"),
+        "steam": ("steampowered.com", "steamstatic.com"),
+        "reddit": ("reddit.com", "redd.it"),
+    }
+
+    def set_client_service_schedule(
+        self,
+        client_ip: str,
+        blocked_services: list[str],
+        *,
+        schedule_hours: str = "00:00-23:59",
+    ) -> tuple[bool, dict[str, Any]]:
+        """AdGuard-Home-style per-client scheduled service blocking (e.g. pause TikTok/Steam per LAN client)."""
+        rules = self.load_rules()
+        policies = dict(rules.get("client_policies", {}) or {})
+        clean_svcs = [s.strip().lower() for s in blocked_services if s.strip().lower() in self._SERVICE_DOMAINS]
+        if clean_svcs:
+            policies[client_ip.strip()] = {"services": clean_svcs, "schedule": schedule_hours.strip() or "00:00-23:59"}
+        else:
+            policies.pop(client_ip.strip(), None)
+        rules["client_policies"] = policies
+        self.save_rules(rules)
+        return True, policies
+
+    def is_client_service_blocked(self, client_ip: str, domain: str, *, hour_24: int | None = None) -> tuple[bool, str]:
+        rules = self.load_rules()
+        pol = (rules.get("client_policies") or {}).get(client_ip.strip())
+        if not pol:
+            return False, ""
+        dom = domain.strip().lower().rstrip(".")
+        for svc in pol.get("services", []):
+            doms = self._SERVICE_DOMAINS.get(svc, ())
+            if any(dom == d or dom.endswith(f".{d}") for d in doms):
+                sched = str(pol.get("schedule", "00:00-23:59"))
+                if hour_24 is not None and "-" in sched:
+                    try:
+                        s_hr = int(sched.split("-")[0].split(":")[0])
+                        e_hr = int(sched.split("-")[1].split(":")[0])
+                        in_win = (s_hr <= hour_24 <= e_hr) if s_hr <= e_hr else (hour_24 >= s_hr or hour_24 <= e_hr)
+                        if not in_win:
+                            return False, ""
+                    except Exception:
+                        pass
+                return True, f"client_service_policy:{svc}"
+        return False, ""
+
+    def configure_encrypted_dns_upstream(self, mode: str = "doh", endpoint: str = "https://1.1.1.1/dns-query") -> dict[str, str]:
+        """Configures encrypted DNS upstream preference (DoH / DoT / DoQ) cleanly in AstraShield rules."""
+        m = mode.strip().lower()
+        if m not in ("doh", "dot", "doq"):
+            m = "doh"
+        rules = self.load_rules()
+        rules["encrypted_upstream_mode"] = m
+        rules["encrypted_upstream_endpoint"] = endpoint.strip()
+        self.save_rules(rules)
+        return {"mode": m, "endpoint": rules["encrypted_upstream_endpoint"]}

@@ -1024,6 +1024,13 @@ def run_cli(args: argparse.Namespace) -> int:
         print(f"Applied Comprehensive Setup '{preset}' ({len(applied)} settings).")
         return 0
 
+    if args.scan_crash_reports:
+        reports = CrashAnalyzer.scan_repo_crash_reports()
+        print(f"Repo Crash Reports ({len(reports)} found in {CrashAnalyzer.find_repo_crash_dir(cfg_mgr)}):")
+        for r in reports:
+            print(f"  - [{r.get('submitted_at')}] {r.get('incident_id')} ({r.get('os')}): {r.get('probable_cause')}")
+        return 0
+
     if args.export_crash_log:
         from dataclasses import asdict
         from .core.adblock_shield import AstraShieldManager
@@ -1134,6 +1141,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--catalog-autofix", action="store_true", help="Quietly auto-fix safe known issues during catalog/passive scan.")
     parser.add_argument("--conflicts", action="store_true", help="Check for overlapping DNS, fan, or optimizer tools.")
     parser.add_argument("--export-crash-log", action="store_true", help="Export a paste-ready Forensic & Crash Vault log file.")
+    parser.add_argument("--scan-crash-reports", action="store_true", help="Scan repo crash_reports/ dropbox for submitted redacted crash logs.")
     parser.add_argument("--comprehensive-setup", type=str, default=None, help="Apply a comprehensive studio setup preset (e.g. 'Recommended All-Rounder').")
     parser.add_argument("--list-modules", action="store_true", help="List modular AstraCradle features, enabled state, and bundle presets.")
     parser.add_argument("--modules", type=str, default=None, help="Enable specific modules (comma-separated IDs or preset: full, essential, streamer, privacy, minimal).")
@@ -1251,6 +1259,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.passive_check
         or args.conflicts
         or args.export_crash_log
+        or args.scan_crash_reports
         or args.comprehensive_setup
         or args.list_modules
         or args.modules

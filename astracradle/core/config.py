@@ -322,6 +322,7 @@ class AppConfig:
     start_minimized: bool = False
     launch_at_login: bool = False
     ram_guard_enabled: bool = False
+    consent_crash_reporting: str = "ask"  # ask | always | never
     ram_guard_threshold: float = 85.0
     astrashield_enabled: bool = False
     astrashield_dns_enabled: bool = False

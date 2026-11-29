@@ -24,6 +24,7 @@ import uuid
 
 import psutil
 
+from .advanced_controls import GpuPowerAndFanController as GpuPowerAndFanController
 from .config import AppConfig, ConfigManager
 from .journal import ForensicJournal
 from .models import utc_now_iso
@@ -117,7 +118,9 @@ from .hermes_providers import (
 
 def recommend_hermes_models() -> HermesHardwareRecommendation:
     """Inspects detected GPU VRAM, Apple Unified Memory, and System RAM to pick the optimal local + free cloud models."""
-    return HermesHardwareRecommendation(**_recommend_models_payload())
+    return HermesHardwareRecommendation(
+        **_recommend_models_payload(gpu_collector=GpuTelemetryCollector, gpu_power=GpuPowerAndFanController)
+    )
 
 
 class HermesAgentManager:
@@ -2051,7 +2054,7 @@ class HermesAgentManager:
             f"Desktop/Session: {os_prof['desktop']} / {os_prof['session_type']}\n"
             f"Custom Features Detected: {', '.join(custom_features) or 'standard'}\n"
             f"Standard Checks:\n" + "\n".join(f"- [{'OK' if c['ok'] else 'WARN'}] {c['label']}: {c['detail']}" for c in checks) + "\n"
-            f"Safe Fixes Already Applied:\n" + "\n".join(f"- {fx}" for fx in fixes_applied) + "\n"
+            "Safe Fixes Already Applied:\n" + "\n".join(f"- {fx}" for fx in fixes_applied) + "\n"
             f"Anomalies Needing Review: {', '.join(anomalies) or 'None critical'}\n"
             f"Web Cross-Check Notes:\n" + ("\n".join(f"- {w['title']} ({w['url']}): {w['snippet']}" for w in web_findings[:4]) or "- None") + "\n\n"
             "Please review these OS findings, custom features, and web references and give exact safe next commands or tweaks if anything else is needed."
@@ -3467,6 +3470,25 @@ class HermesAgentManager:
                         "type": "object",
                         "properties": {"apply": {"type": "boolean", "description": "True to actually apply the best channel, false to only check"}},
                         "required": [],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "astra_network_failover",
+                    "description": "Dynamically discover Ethernet/Wi-Fi/USB-tether interfaces and configure, test, or recover automatic Wi-Fi/Ethernet failover.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string", "enum": ["status", "discover", "setup_dynamic", "test_failover", "recover_primary", "disable"]},
+                            "primary": {"type": "string", "description": "Primary interface name (e.g. eth0, enp5s0, wlan0) or 'auto'"},
+                            "backup": {"type": "string", "description": "Backup interface name (e.g. wlan0, wlp4s0, usb0) or 'auto'"},
+                            "prefer_ethernet_primary": {"type": "boolean"},
+                            "ping_interval_sec": {"type": "number"},
+                            "recovery_stable_sec": {"type": "number"},
+                        },
+                        "required": ["action"],
                     },
                 },
             },
@@ -6203,8 +6225,8 @@ class HermesAgentManager:
             })
         if _kw(low, "audio", "pipewire", "pulseaudio", "display", "monitor", "usb", "bluetooth", "peripheral", "peripherals", "driver", "drivers", "headset", "headphone", "headphones", "earbuds", "speaker", "speakers", "mic", "microphone", "controller", "gamepad", "mouse", "keyboard", "stutter", "autosuspend", "battery", "below 20%", "integrate"):
             selected_names.add("astra_av_and_peripherals")
-        if _kw(low, "wifi", "wi-fi", "network", "lan", "subnet", "dns", "internet", "ping", "remote", "phone", "iphone", "android", "watch", "tailscale", "adb", "astrabeam", "sunshine", "tv", "tvs", "samsung", "lg", "roku", "chromecast", "sinkhole", "astrashield", "adblock", "youtube", "aim", "devices", "device"):
-            selected_names.update({"astra_wifi_check", "astra_wifi_optimize", "astra_lan_and_sinkhole", "astra_remote_tasks", "astra_services_and_storage"})
+        if _kw(low, "wifi", "wi-fi", "network", "lan", "subnet", "dns", "internet", "ping", "failover", "ethernet", "backup wifi", "wan", "remote", "phone", "iphone", "android", "watch", "tailscale", "adb", "astrabeam", "sunshine", "tv", "tvs", "samsung", "lg", "roku", "chromecast", "sinkhole", "astrashield", "adblock", "youtube", "aim", "devices", "device"):
+            selected_names.update({"astra_wifi_check", "astra_wifi_optimize", "astra_network_failover", "astra_lan_and_sinkhole", "astra_remote_tasks", "astra_services_and_storage"})
         if _kw(low, "crash", "crashes", "journal", "audit", "error", "errors", "warning", "warnings", "fail", "failed", "service", "services", "systemd", "port", "ports", "firewall", "disk", "disks", "smart", "ssd", "nvme", "storage", "mesh", "drive", "drives", "desktop", "laptop", "chassis", "diagnostic", "diagnostics", "update", "updates", "upgrade", "pacman", "apt", "dnf", "flatpak", "firmware"):
             selected_names.update({"astra_journal_and_crashes", "astra_services_and_storage", "astra_adaptive_storage", "astra_deep_scan", "astra_self_heal_repair", "astra_system_updates", "sudo_exec"})
         if _kw(low, "screen", "display", "page", "webpage", "web page", "clipboard", "copy", "paste", "ocr", "voice", "speak", "mic", "dictate", "picture", "image", "photo", "screenshot", "video", "clip", "mp4", "mkv", "mov", "webm", "audio", "mp3", "wav", "media", "pdf", "docx", "xlsx", "pptx"):

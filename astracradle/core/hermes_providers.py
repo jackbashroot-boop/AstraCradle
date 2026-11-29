@@ -31,7 +31,7 @@ def parse_float_safe(val: Any) -> float | None:
     return None
 
 
-def recommend_models_payload() -> dict[str, Any]:
+def recommend_models_payload(gpu_collector=None, gpu_power=None) -> dict[str, Any]:
     """Inspects GPU VRAM, Apple Unified Memory, and System RAM to pick optimal local + free cloud models."""
     sys_name = platform.system()
     arch = platform.machine().lower()
@@ -39,8 +39,8 @@ def recommend_models_payload() -> dict[str, Any]:
     ram_gb = round(vm.total / (1024**3), 1)
     is_apple_silicon = sys_name == "Darwin" and ("arm" in arch or "aarch64" in arch)
 
-    gpu = GpuTelemetryCollector.collect()
-    gpu_live = GpuPowerAndFanController.probe_live_power_and_fan()
+    gpu = (gpu_collector or GpuTelemetryCollector).collect()
+    gpu_live = (gpu_power or GpuPowerAndFanController).probe_live_power_and_fan()
     gpu_name = (
         str(gpu.name)
         if gpu and gpu.available and gpu.name

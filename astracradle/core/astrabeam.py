@@ -1442,6 +1442,46 @@ class AstraBeamServer:
                         return
                     self._send_json(200, {"ok": True, "text": server_ref._clipboard_text})
                     return
+                if parsed.path == "/api/cockpit":
+                    if not server_ref.verify_token(self._authed_token(qs), cip):
+                        self._send_json(401, {"ok": False, "error": "Unauthorized"})
+                        return
+                    import psutil as _ps
+
+                    vm = _ps.virtual_memory()
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "cpu_percent": round(float(_ps.cpu_percent(interval=None)), 1),
+                            "ram_percent": round(float(vm.percent), 1),
+                            "ram_used_gb": round(vm.used / (1024**3), 2),
+                            "ram_total_gb": round(vm.total / (1024**3), 2),
+                            "platform": platform.system(),
+                            "frames_served": server_ref.frames_served,
+                        },
+                    )
+                    return
+                if parsed.path == "/cockpit":
+                    if not server_ref.verify_token(self._authed_token(qs), cip):
+                        self._send_json(401, {"ok": False, "error": "Unauthorized"})
+                        return
+                    html = (
+                        "<!doctype html><html><head><meta charset='utf-8'><title>AstraCradle Cockpit</title>"
+                        "<style>body{background:#0B0E14;color:#F3F5F8;font-family:sans-serif;padding:24px}"
+                        ".card{background:#121722;border:1px solid #38E2F4;border-radius:12px;padding:16px;max-width:520px}</style>"
+                        "</head><body><div class='card'><h2>AstraCradle Live Cockpit</h2><pre id='out'>Loading...</pre></div>"
+                        "<script>async function tick(){const r=await fetch('/api/cockpit'+location.search);"
+                        "document.getElementById('out').textContent=JSON.stringify(await r.json(),null,2);}tick();setInterval(tick,2000);</script>"
+                        "</body></html>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self._add_sec_headers()
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(html)))
+                    self.end_headers()
+                    self.wfile.write(html)
+                    return
                 if parsed.path == "/api/frame":
                     if not server_ref.verify_token(self._authed_token(qs), cip):
                         self._send_json(401, {"ok": False, "error": "Unauthorized"})

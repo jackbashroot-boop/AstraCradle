@@ -358,3 +358,92 @@ class ProBalanceEngine:
         self.recent_events.insert(0, f"[{utc_now_iso()}] {msg}")
         self.journal.log_event("ProBalanceEngine", "revert_all", msg, "User/system requested clean ProBalance reset", "ok")
         return True, msg
+
+    @staticmethod
+    def set_io_priority(pid: int, level: str = "idle", *, dry_run: bool = True) -> tuple[bool, str]:
+        """Sets per-process I/O priority (`idle`, `best_effort_low`, `normal`, `realtime_safe`) via psutil.ionice."""
+        lvl = str(level or "idle").strip().lower()
+        if dry_run:
+            return True, f"[DRY RUN] Would set I/O priority of PID {pid} to '{lvl}'."
+        try:
+            proc = psutil.Process(int(pid))
+            if hasattr(proc, "ionice"):
+                if platform.system() == "Linux" and hasattr(psutil, "IOPRIO_CLASS_IDLE"):
+                    if lvl == "idle":
+                        proc.ionice(psutil.IOPRIO_CLASS_IDLE)
+                    elif lvl == "best_effort_low":
+                        proc.ionice(psutil.IOPRIO_CLASS_BE, 7)
+                    elif lvl == "realtime_safe":
+                        proc.ionice(psutil.IOPRIO_CLASS_BE, 1)
+                    else:
+                        proc.ionice(psutil.IOPRIO_CLASS_NONE)
+                elif platform.system() == "Windows" and hasattr(psutil, "IOPRIO_LOW"):
+                    proc.ionice(psutil.IOPRIO_LOW if lvl in ("idle", "best_effort_low") else psutil.IOPRIO_NORMAL)
+                return True, f"Applied I/O priority '{lvl}' to PID {pid}."
+            return False, "Platform psutil does not expose ionice."
+        except Exception as exc:
+            return False, f"Unable to adjust I/O priority for PID {pid}: {exc}"
+
+    def enforce_instance_caps(
+        self,
+        processes: list[ProcessInfo],
+        caps: dict[str, int],
+        *,
+        dry_run: bool = True,
+    ) -> list[str]:
+        """Process-Lasso-style instance capper: terminates excess non-protected duplicate instances above `caps[name]`."""
+        notes: list[str] = []
+        if not caps:
+            return notes
+        by_name: dict[str, list[ProcessInfo]] = {}
+        for p in processes:
+            key = (p.name or "").strip().lower()
+            if key in caps and not p.protected:
+                by_name.setdefault(key, []).append(p)
+        for key, plist in by_name.items():
+            limit = max(1, int(caps[key]))
+            if len(plist) <= limit:
+                continue
+            plist_sorted = sorted(plist, key=lambda x: x.pid)
+            excess = plist_sorted[limit:]
+            for ep in excess:
+                if dry_run:
+                    notes.append(f"[DRY RUN] Instance cap ({limit}) would terminate excess {ep.name} (PID {ep.pid}).")
+                else:
+                    try:
+                        psutil.Process(ep.pid).terminate()
+                        notes.append(f"Instance cap ({limit}) terminated excess {ep.name} (PID {ep.pid}).")
+                    except Exception as exc:
+                        notes.append(f"Instance cap failed on {ep.name} (PID {ep.pid}): {exc}")
+        return notes
+
+    def check_watchdog_restarts(
+        self,
+        processes: list[ProcessInfo],
+        watchdog_cmds: dict[str, list[str]],
+        *,
+        dry_run: bool = True,
+    ) -> list[str]:
+        """Auto-restart watchdog: ensures critical user-designated apps stay running."""
+        import subprocess
+
+        notes: list[str] = []
+        running = {(p.name or "").strip().lower() for p in processes}
+        for app_key, argv in (watchdog_cmds or {}).items():
+            if not argv:
+                continue
+            if app_key.strip().lower() not in running:
+                if dry_run:
+                    notes.append(f"[DRY RUN] Watchdog detected '{app_key}' missing; would relaunch {argv[0]}.")
+                else:
+                    try:
+                        subprocess.Popen(
+                            argv,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=True,
+                        )
+                        notes.append(f"Watchdog relaunched '{app_key}'.")
+                    except Exception as exc:
+                        notes.append(f"Watchdog relaunch failed for '{app_key}': {exc}")
+        return notes

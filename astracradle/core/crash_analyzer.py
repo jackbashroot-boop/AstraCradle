@@ -404,6 +404,111 @@ class CrashAnalyzer:
         )
         return f"Boot Safety Watchdog auto-reverted '{latest.title}' after unexpected crash."
 
+    @staticmethod
+    def find_repo_crash_dir(cfg_mgr: ConfigManager | None = None) -> Path:
+        repo_root = Path(__file__).resolve().parents[2]
+        cand = repo_root / "crash_reports"
+        if (repo_root / "pyproject.toml").exists() or cand.exists():
+            cand.mkdir(parents=True, exist_ok=True)
+            return cand
+        if cfg_mgr is not None:
+            fb = cfg_mgr.base_dir / "crash_reports"
+            fb.mkdir(parents=True, exist_ok=True)
+            return fb
+        cand.mkdir(parents=True, exist_ok=True)
+        return cand
+
+    def submit_redacted_crash_report(
+        self,
+        report: CrashPostMortem | None = None,
+        *,
+        raw_trace: str = "",
+        user_consented: bool = False,
+        target_dir: Path | None = None,
+    ) -> tuple[bool, Path | None, str]:
+        """Submits a privacy-redacted crash report into the repo `crash_reports/` dropbox if consented."""
+        if not user_consented:
+            return False, None, "Crash report submission declined by user (kept local only)."
+        from .support_bundle import redact_sensitive_text
+
+        dest_dir = target_dir or self.find_repo_crash_dir(self.cfg_mgr)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        ts_slug = utc_now_iso().replace(":", "").replace("-", "").replace("T", "_")[:15]
+        inc_id = getattr(report, "incident_id", "") or uuid.uuid4().hex[:8]
+        out_path = dest_dir / f"crash_{ts_slug}_{inc_id}.json"
+
+        recent_logs = ""
+        if not raw_trace and self.cfg_mgr.crash_dir.exists():
+            cfiles = sorted(self.cfg_mgr.crash_dir.glob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if cfiles:
+                try:
+                    recent_logs = cfiles[0].read_text(encoding="utf-8", errors="replace")[:6000]
+                except Exception:
+                    recent_logs = ""
+
+        payload = {
+            "incident_id": inc_id,
+            "submitted_at": utc_now_iso(),
+            "os": platform.system(),
+            "platform": redact_sensitive_text(platform.platform()),
+            "python": platform.python_version(),
+            "crash_type": getattr(report, "crash_type", "unhandled_exception") if report else "unhandled_exception",
+            "probable_cause": redact_sensitive_text(getattr(report, "probable_cause", "Crash log submitted")) if report else "Crash log submitted",
+            "confidence_percent": getattr(report, "confidence_percent", 0) if report else 0,
+            "evidence": [redact_sensitive_text(str(e)) for e in (getattr(report, "evidence", []) or [])[:8]],
+            "last_known_actions": [redact_sensitive_text(str(a)) for a in (getattr(report, "last_known_actions", []) or [])[:8]],
+            "redacted_traceback": redact_sensitive_text(raw_trace or recent_logs),
+        }
+        out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+        idx_path = dest_dir / "index.json"
+        try:
+            idx_list = json.loads(idx_path.read_text(encoding="utf-8")) if idx_path.exists() else []
+            if not isinstance(idx_list, list):
+                idx_list = []
+        except Exception:
+            idx_list = []
+        idx_list.insert(
+            0,
+            {
+                "file": out_path.name,
+                "incident_id": inc_id,
+                "submitted_at": payload["submitted_at"],
+                "crash_type": payload["crash_type"],
+                "os": payload["os"],
+            },
+        )
+        idx_path.write_text(json.dumps(idx_list[:100], indent=2), encoding="utf-8")
+        self.journal.log_event(
+            "CrashAnalyzer",
+            "submit_redacted_crash_report",
+            f"Saved redacted crash report -> {out_path}",
+            "User consented to share redacted crash diagnostics for troubleshooting",
+            "ok",
+        )
+        return True, out_path, f"Redacted crash log saved to repo service: {out_path.name}"
+
+    @classmethod
+    def scan_repo_crash_reports(
+        cls,
+        target_dir: Path | None = None,
+        limit: int = 25,
+    ) -> list[dict[str, object]]:
+        """Scans the repo `crash_reports/` inbox and returns summarized entries for triage."""
+        d = target_dir or cls.find_repo_crash_dir()
+        if not d.exists():
+            return []
+        reports: list[dict[str, object]] = []
+        for f in sorted(d.glob("crash_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                data["_path"] = str(f)
+                reports.append(data)
+            except Exception:
+                continue
+        return reports
+
 
 def shutil_which(cmd: str) -> str | None:
     import shutil

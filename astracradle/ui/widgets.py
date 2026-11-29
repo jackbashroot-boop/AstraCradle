@@ -579,33 +579,56 @@ def make_badge(
 
 
 class HoverTooltip:
-    """Smooth, non-flickering hover tooltip for explaining AstraCradle controls on mouseover."""
+    """Smooth 3-second idle hover tooltip: appears only if cursor rests still with no action."""
 
-    def __init__(self, widget, text: str, palette: ThemePalette, delay_ms: int = 380) -> None:
+    def __init__(self, widget, text: str, palette: ThemePalette, delay_ms: int = 3000) -> None:
         self.widget = widget
         self.text = text
         self.palette = palette
-        self.delay_ms = delay_ms
+        self.delay_ms = max(10, int(delay_ms))
         self._after_id: str | None = None
         self._tip_win: tk.Toplevel | None = None
+        self._last_xy: tuple[int, int] | None = None
         self._bind_recursive(widget)
 
     def _bind_recursive(self, w) -> None:
         try:
             w.bind("<Enter>", self._on_enter, add="+")
+            w.bind("<Motion>", self._on_motion, add="+")
             w.bind("<Leave>", self._on_leave, add="+")
-            w.bind("<ButtonPress>", self._on_leave, add="+")
+            w.bind("<ButtonPress>", self._on_action, add="+")
+            w.bind("<KeyPress>", self._on_action, add="+")
+            w.bind("<MouseWheel>", self._on_action, add="+")
         except Exception:
             pass
 
-    def _on_enter(self, _event=None) -> None:
+    def _schedule(self) -> None:
         self._cancel()
         try:
             self._after_id = self.widget.after(self.delay_ms, self.show)
         except Exception:
             pass
 
+    def _on_enter(self, event=None) -> None:
+        if event is not None:
+            self._last_xy = (getattr(event, "x_root", 0), getattr(event, "y_root", 0))
+        self._schedule()
+
+    def _on_motion(self, event=None) -> None:
+        if event is not None:
+            xy = (getattr(event, "x_root", 0), getattr(event, "y_root", 0))
+            if self._last_xy == xy and self._after_id is not None:
+                return
+            self._last_xy = xy
+        self.hide()
+        self._schedule()
+
+    def _on_action(self, _event=None) -> None:
+        self._cancel()
+        self.hide()
+
     def _on_leave(self, _event=None) -> None:
+        self._last_xy = None
         self._cancel()
         self.hide()
 
@@ -673,10 +696,10 @@ class HoverTooltip:
             self._tip_win = None
 
 
-def attach_tooltip(widget, text: str, palette: ThemePalette, delay_ms: int = 380) -> HoverTooltip:
+def attach_tooltip(widget, text: str, palette: ThemePalette, delay_ms: int = 3000) -> HoverTooltip:
     tip = HoverTooltip(widget, text, palette, delay_ms=delay_ms)
     try:
-        setattr(widget, "_astracradle_tooltip", tip)
+        widget._astracradle_tooltip = tip  # type: ignore[attr-defined]
     except Exception:
         pass
     return tip

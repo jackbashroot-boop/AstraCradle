@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 import customtkinter as ctk
 
+from ..widgets import attach_tooltip
+
 if TYPE_CHECKING:
     from ..app import AstraCradleApp
 
@@ -138,6 +140,21 @@ def render_failover_section(app: AstraCradleApp, parent: ctk.CTkScrollableFrame)
             rec_var.get(),
         ),
     ).pack(side="left", padx=(0, 6))
+    auto_fo_btn = ctk.CTkButton(
+        r4,
+        text="Auto-Configure Dynamic Failover",
+        height=28,
+        fg_color=p.accent_brass,
+        text_color="#120E06",
+        font=app.fonts["body_bold"],
+        command=app._on_auto_configure_failover,
+    )
+    auto_fo_btn.pack(side="left", padx=4)
+    attach_tooltip(
+        auto_fo_btn,
+        "Automatically detects live Ethernet, Wi-Fi, and USB tether interfaces and binds a zero-drop failover pair.",
+        p,
+    )
     ctk.CTkButton(
         r4,
         text="Probe Ping Now",

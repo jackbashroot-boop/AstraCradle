@@ -759,3 +759,55 @@ class PeripheralDriverIntegrator:
             "ok" if res.get("ok") else "warn",
         )
         return res
+
+    @staticmethod
+    def probe_audio_fx_and_rgb() -> dict[str, Any]:
+        """Detects EasyEffects (PipeWire EQ + RNNoise AI mic suppression) and OpenRGB ARGB sync readiness."""
+        ee_bin = shutil.which("easyeffects")
+        orgb_bin = shutil.which("openrgb")
+        ee_presets: list[str] = []
+        for pdir in (
+            Path.home() / ".config" / "easyeffects" / "output",
+            Path.home() / ".config" / "easyeffects" / "input",
+        ):
+            if pdir.exists():
+                ee_presets.extend(p.stem for p in sorted(pdir.glob("*.json"))[:10])
+        orgb_profiles: list[str] = []
+        orgb_dir = Path.home() / ".config" / "OpenRGB"
+        if orgb_dir.exists():
+            orgb_profiles.extend(p.stem for p in sorted(orgb_dir.glob("*.orp"))[:10])
+        return {
+            "easyeffects_installed": ee_bin is not None,
+            "easyeffects_bin": ee_bin or "",
+            "easyeffects_presets": ee_presets,
+            "openrgb_installed": orgb_bin is not None,
+            "openrgb_bin": orgb_bin or "",
+            "openrgb_profiles": orgb_profiles,
+        }
+
+    def apply_audio_fx_or_rgb(
+        self,
+        *,
+        easyeffects_preset: str = "",
+        openrgb_profile: str = "",
+        openrgb_color_hex: str = "",
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Applies EasyEffects PipeWire preset or OpenRGB profile/static color cleanly."""
+        cmds: list[list[str]] = []
+        if easyeffects_preset.strip():
+            cmds.append(["easyeffects", "-l", easyeffects_preset.strip()])
+        if openrgb_profile.strip():
+            cmds.append(["openrgb", "--profile", openrgb_profile.strip()])
+        elif openrgb_color_hex.strip():
+            hx = openrgb_color_hex.strip().lstrip("#")[:6]
+            if len(hx) == 6 and all(c in "0123456789abcdefABCDEF" for c in hx):
+                cmds.append(["openrgb", "--mode", "static", "--color", hx])
+        if dry_run or not cmds:
+            return {"ok": True, "dry_run": True, "commands": [" ".join(c) for c in cmds]}
+        executed: list[str] = []
+        for argv in cmds:
+            if shutil.which(argv[0]):
+                subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                executed.append(" ".join(argv))
+        return {"ok": True, "dry_run": False, "executed": executed}

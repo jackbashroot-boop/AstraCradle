@@ -7,7 +7,7 @@ from typing import Any
 import customtkinter as ctk
 
 from ...core.telemetry import format_bytes
-from ..widgets import make_badge
+from ..widgets import attach_tooltip, make_badge
 
 
 def build_safeguards_page(app: Any) -> None:
@@ -33,6 +33,23 @@ def render_safeguards_page(app: Any) -> None:
         font=app.fonts["section"],
         text_color=p.accent_cyan,
     ).pack(side="left")
+    send_crash_btn = ctk.CTkButton(
+        ehdr,
+        text="Send Crash Log (Consent)",
+        height=28,
+        corner_radius=7,
+        fg_color=p.accent_cyan,
+        hover_color=p.accent_cyan_hover,
+        text_color="#071217",
+        font=app.fonts["caption"],
+        command=app.on_submit_crash_report_with_prompt,
+    )
+    send_crash_btn.pack(side="right", padx=(4, 0))
+    attach_tooltip(
+        send_crash_btn,
+        "Prompts for explicit permission, strips all secrets/PII, and submits a sanitized crash report to crash_reports/.",
+        p,
+    )
     ctk.CTkButton(
         ehdr,
         text="Export Full AI Zip Bundle",

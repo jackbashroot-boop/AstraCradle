@@ -288,6 +288,84 @@ def build_default_palette_commands(app: AstraCradleApp) -> list[PaletteCommand]:
     return cmds
 
 
+def eval_inline_math(expr: str) -> str | None:
+    """Safely evaluates Raycast-style inline arithmetic (`= 1920*1080` or `256*1024`) via AST."""
+    import ast
+    import operator
+
+    raw = expr.strip()
+    if raw.startswith("="):
+        raw = raw[1:].strip()
+    if not raw or not any(ch.isdigit() for ch in raw):
+        return None
+    if not any(op in raw for op in ("+", "-", "*", "/", "%", "**")):
+        return None
+    ops = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+        ast.Pow: operator.pow,
+    }
+
+    def _ev(node: ast.AST) -> float:
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            v = _ev(node.operand)
+            return v if isinstance(node.op, ast.UAdd) else -v
+        if isinstance(node, ast.BinOp) and type(node.op) in ops:
+            if isinstance(node.op, ast.Pow) and _ev(node.right) > 32:
+                raise ValueError("Exponent too large")
+            return float(ops[type(node.op)](_ev(node.left), _ev(node.right)))
+        raise ValueError("Unsupported expression")
+
+    try:
+        tree = ast.parse(raw, mode="eval")
+        val = _ev(tree.body)
+        if abs(val - round(val)) < 1e-9:
+            return f"{int(round(val)):,}"
+        return f"{val:,.4f}".rstrip("0").rstrip(".")
+    except Exception:
+        return None
+
+
+class ClipboardHistoryTracker:
+    """Persistent searchable clipboard & snippet store with password-manager/secret exclusion."""
+
+    _SENSITIVE_MARKERS = ("keepass", "1password", "bitwarden", "lastpass", "gnome-keyring", "pass ")
+
+    def __init__(self, max_items: int = 40) -> None:
+        self.max_items = max_items
+        self._items: list[dict[str, str]] = []
+
+    def record(self, text: str, *, source_app: str = "") -> bool:
+        val = (text or "").strip()
+        if not val or len(val) > 4000:
+            return False
+        low_src = source_app.lower()
+        if any(m in low_src for m in self._SENSITIVE_MARKERS):
+            return False
+        from ..core.support_bundle import redact_sensitive_text
+
+        if redact_sensitive_text(val) != val:
+            return False  # Never store API tokens, Bearer secrets, etc.
+        self._items = [x for x in self._items if x.get("text") != val]
+        self._items.insert(0, {"text": val, "source": source_app or "clipboard"})
+        self._items = self._items[: self.max_items]
+        return True
+
+    def search(self, query: str = "", limit: int = 8) -> list[dict[str, str]]:
+        q = query.strip().lower()
+        return [
+            x
+            for x in self._items
+            if not q or q in x.get("text", "").lower() or q in x.get("source", "").lower()
+        ][:limit]
+
+
 class CommandPaletteModal(ctk.CTkToplevel):
     """Searchable Ctrl+K Command Palette modal for fast keyboard navigation & actions."""
 
@@ -361,12 +439,25 @@ class CommandPaletteModal(ctk.CTkToplevel):
         cmd.callback()
 
     def _refresh_list(self) -> None:
-        q = self._query_var.get().strip().lower()
+        q_raw = self._query_var.get().strip()
+        q = q_raw.lower()
         self._filtered = [
             c
             for c in self._all_cmds
             if not q or q in c.title.lower() or q in c.subtitle.lower() or q in c.category.lower()
         ]
+        math_res = eval_inline_math(q_raw)
+        if math_res is not None:
+            self._filtered.insert(
+                0,
+                PaletteCommand(
+                    "calc:inline",
+                    f"Calculator: {q_raw.lstrip('= ')} = {math_res}",
+                    "Press Enter to copy result to clipboard",
+                    "Calculator",
+                    lambda val=math_res: self.app._copy_text(val),
+                ),
+            )
         if self._selected_idx >= len(self._filtered):
             self._selected_idx = 0
         for child in list(self._list_frame.winfo_children()):

@@ -531,7 +531,16 @@ class AstraCradleApp(ctk.CTk):
             ):
                 self.after(20, self._launch_boot_star_gather_splash)
             if self.startup_crash_report is not None:
-                self.after(350, lambda: CrashRecoveryDialog(self, self.palette, self.fonts, self.startup_crash_report))
+                self.after(
+                    350,
+                    lambda: CrashRecoveryDialog(
+                        self,
+                        self.palette,
+                        self.fonts,
+                        self.startup_crash_report,
+                        on_submit_crash=self.on_submit_crash_report,
+                    ),
+                )
                 if open_setup_wizard or not self.config_obj.setup_wizard_completed:
                     self.after(550, lambda: self.open_setup_wizard(first_run=not self.config_obj.setup_wizard_completed))
             elif open_setup_wizard or not self.config_obj.setup_wizard_completed:
@@ -5619,6 +5628,11 @@ class AstraCradleApp(ctk.CTk):
         )
         self._render_wifi_page()
 
+    def _on_auto_configure_failover(self) -> None:
+        _, msg, _ = self.network_failover.configure_dynamic_failover(self.config_obj)
+        self.show_toast(msg, color=self.palette.accent_jade)
+        self._render_wifi_page()
+
     def _on_force_failover_test(self) -> None:
         snap = self.network_failover.force_failover(self.config_obj)
         self.show_toast(f"Failover active -> {snap.active_iface}", color=self.palette.accent_brass)
@@ -8634,10 +8648,40 @@ class AstraCradleApp(ctk.CTk):
         self.show_toast("Fault injected into config.json -> Self-Heal automatically restored from backup!")
         self._render_safeguards()
 
+    def on_submit_crash_report(self, report=None) -> str:
+        _, out_p, msg = self.crash_analyzer.submit_redacted_crash_report(
+            report,
+            user_consented=True,
+        )
+        self.show_toast(msg)
+        return msg
+
+    def on_submit_crash_report_with_prompt(self) -> None:
+        if not self.confirm_yes_no(
+            "Send Redacted Crash Log to Repo Service?",
+            "May AstraCradle write a privacy-redacted crash report into `crash_reports/` for troubleshooting?",
+            [
+                "Strips API keys, Bearer tokens, MAC addresses, Wi-Fi SSIDs, emails, usernames, and hostnames.",
+                "Stored in the repo's internal crash-log inbox (`crash_reports/`).",
+            ],
+            yes_label="Yes — Send Redacted Log",
+            no_label="No — Keep Local Only",
+            force_prompt=True,
+        ):
+            self.show_toast("Crash report kept local only.")
+            return
+        self.on_submit_crash_report(self.startup_crash_report)
+
     def on_simulate_crash(self) -> None:
         report = self.crash_analyzer.simulate_crash_and_diagnose(self.config_obj.active_profile)
         self._render_safeguards()
-        CrashRecoveryDialog(self, self.palette, self.fonts, report)
+        CrashRecoveryDialog(
+            self,
+            self.palette,
+            self.fonts,
+            report,
+            on_submit_crash=self.on_submit_crash_report,
+        )
 
     def on_rollback_entry(self, entry_id: str) -> None:
         ok, msg = self.rollback_mgr.rollback_entry(entry_id)

@@ -345,3 +345,130 @@ class DiskSunburstBuilder:
                 )
             )
         return slices
+
+
+class BrowserAndMediaHygiene:
+    """BleachBit/Czkawka-grade per-browser SQLite VACUUM & perceptual image similarity scanner."""
+
+    _BROWSER_PROC_MAP = {
+        "firefox": ("firefox", "librewolf", "zen"),
+        "chrome": ("chrome", "chromium", "brave", "vivaldi", "msedge"),
+    }
+
+    @classmethod
+    def vacuum_browser_databases(
+        cls,
+        search_roots: list[Path] | None = None,
+        *,
+        dry_run: bool = True,
+    ) -> dict[str, object]:
+        """Safely compacts closed browser SQLite databases (`places.sqlite`, `History`, `Favicons`) via VACUUM."""
+        import sqlite3
+
+        running_names = {(p.info.get("name") or "").lower() for p in psutil.process_iter(["name"])}
+        roots = search_roots or [
+            Path.home() / ".mozilla" / "firefox",
+            Path.home() / ".config" / "google-chrome",
+            Path.home() / ".config" / "chromium",
+            Path.home() / ".config" / "BraveSoftware" / "Brave-Browser",
+        ]
+        targets = ("places.sqlite", "favicons.sqlite", "History", "Favicons")
+        reclaimed = 0
+        compacted: list[str] = []
+        skipped_running: list[str] = []
+
+        for root in roots:
+            if not root.exists():
+                continue
+            is_ff = "firefox" in str(root).lower()
+            proc_keys = cls._BROWSER_PROC_MAP["firefox" if is_ff else "chrome"]
+            if any(any(k in rn for k in proc_keys) for rn in running_names):
+                skipped_running.append(str(root))
+                continue
+            for tname in targets:
+                for dbp in root.rglob(tname):
+                    if not dbp.is_file():
+                        continue
+                    try:
+                        before = dbp.stat().st_size
+                        if dry_run:
+                            compacted.append(f"[DRY RUN] {dbp.name} ({before // 1024} KB)")
+                            continue
+                        con = sqlite3.connect(str(dbp), timeout=2.0)
+                        try:
+                            con.execute("VACUUM")
+                        finally:
+                            con.close()
+                        after = dbp.stat().st_size
+                        reclaimed += max(0, before - after)
+                        compacted.append(f"{dbp.name}: {(before - after) // 1024} KB freed")
+                    except Exception:
+                        continue
+        return {
+            "dry_run": dry_run,
+            "compacted": compacted,
+            "reclaimed_bytes": reclaimed,
+            "skipped_running": skipped_running,
+        }
+
+    @staticmethod
+    def find_similar_images(
+        roots: list[Path],
+        *,
+        max_hamming_distance: int = 5,
+        max_images: int = 400,
+    ) -> list[dict[str, object]]:
+        """Finds visually similar/near-duplicate images using 64-bit dHash via Pillow."""
+        try:
+            from PIL import Image
+        except Exception:
+            return []
+
+        exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+        hashed: list[tuple[int, str, int]] = []
+        for root in roots:
+            if not root.exists():
+                continue
+            for fp in root.rglob("*"):
+                if len(hashed) >= max_images:
+                    break
+                if not fp.is_file() or fp.suffix.lower() not in exts:
+                    continue
+                try:
+                    with Image.open(fp) as im:
+                        gray = im.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+                        px = list(gray.get_flattened_data() if hasattr(gray, "get_flattened_data") else gray.getdata())
+                        h = 0
+                        for row in range(8):
+                            off = row * 9
+                            for col in range(8):
+                                if px[off + col] > px[off + col + 1]:
+                                    h |= 1 << (row * 8 + col)
+                        hashed.append((h, str(fp), fp.stat().st_size))
+                except Exception:
+                    continue
+
+        groups: list[dict[str, object]] = []
+        used: set[int] = set()
+        for i, (hi, pi, si) in enumerate(hashed):
+            if i in used:
+                continue
+            matches = [(pi, si)]
+            for j in range(i + 1, len(hashed)):
+                if j in used:
+                    continue
+                hj, pj, sj = hashed[j]
+                if (hi ^ hj).bit_count() <= max_hamming_distance:
+                    used.add(j)
+                    matches.append((pj, sj))
+            if len(matches) > 1:
+                used.add(i)
+                matches.sort(key=lambda x: x[1], reverse=True)
+                groups.append(
+                    {
+                        "keep_path": matches[0][0],
+                        "similar_paths": [m[0] for m in matches[1:]],
+                        "reclaimable_bytes": sum(m[1] for m in matches[1:]),
+                    }
+                )
+        return groups

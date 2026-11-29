@@ -444,6 +444,7 @@ class CrashRecoveryDialog(ctk.CTkToplevel):
         palette: ThemePalette,
         fonts: dict,
         report: CrashPostMortem,
+        on_submit_crash: Callable[[CrashPostMortem], str] | None = None,
     ) -> None:
         super().__init__(master)
         self.title("AstraCradle — Crash & Failure Post-Mortem Diagnosis")
@@ -534,6 +535,56 @@ class CrashRecoveryDialog(ctk.CTkToplevel):
                     justify="left",
                 ).pack(anchor="w", padx=14, pady=1)
 
+        if on_submit_crash is not None:
+            consent_box = ctk.CTkFrame(
+                scroll, fg_color=palette.bg_elevated, border_width=1, border_color=palette.accent_cyan, corner_radius=10
+            )
+            consent_box.pack(fill="x", padx=14, pady=(12, 4))
+            ctk.CTkLabel(
+                consent_box,
+                text="Help Improve AstraCradle? (Opt-In Privacy-Redacted Crash Report)",
+                font=fonts["body_bold"],
+                text_color=palette.accent_cyan,
+            ).pack(anchor="w", padx=12, pady=(8, 2))
+            ctk.CTkLabel(
+                consent_box,
+                text=(
+                    "May AstraCradle save a redacted crash log (API keys, Bearer tokens, MACs, SSIDs, emails, and usernames stripped) "
+                    "into the repo crash-log service (`crash_reports/`) so it can be diagnosed?"
+                ),
+                font=fonts["small"],
+                text_color=palette.text_secondary,
+                wraplength=560,
+                justify="left",
+            ).pack(anchor="w", padx=12, pady=(0, 8))
+            btn_r = ctk.CTkFrame(consent_box, fg_color="transparent")
+            btn_r.pack(fill="x", padx=12, pady=(0, 8))
+            status_lbl = ctk.CTkLabel(consent_box, text="", font=fonts["mono_small"], text_color=palette.accent_jade)
+
+            def _accept_send() -> None:
+                res_msg = on_submit_crash(report)
+                status_lbl.configure(text=res_msg)
+                status_lbl.pack(anchor="w", padx=12, pady=(0, 6))
+
+            ctk.CTkButton(
+                btn_r,
+                text="Yes — Send Redacted Crash Log",
+                height=30,
+                fg_color=palette.accent_jade,
+                hover_color=palette.accent_jade_hover,
+                text_color="#071510",
+                font=fonts["body_bold"],
+                command=_accept_send,
+            ).pack(side="left", padx=(0, 8))
+            ctk.CTkButton(
+                btn_r,
+                text="No — Keep Local Only",
+                height=30,
+                fg_color=palette.bg_card,
+                font=fonts["small"],
+                command=self.destroy,
+            ).pack(side="left")
+
         ctk.CTkButton(
             scroll,
             text="Acknowledge & Continue Safely",
@@ -543,7 +594,7 @@ class CrashRecoveryDialog(ctk.CTkToplevel):
             text_color="#071217",
             font=fonts["body_bold"],
             command=self.destroy,
-        ).pack(fill="x", padx=14, pady=16)
+        ).pack(fill="x", padx=14, pady=12)
 
 
 class EasyGuideDialog(ctk.CTkToplevel):

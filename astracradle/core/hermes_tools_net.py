@@ -57,6 +57,61 @@ def handle_network_tool(
             "best_6_channel": res.best_6_channel,
         }
 
+    if name == "astra_network_failover":
+        act = str(args.get("action") or "status").strip().lower()
+        from .network_failover import NetworkFailoverEngine
+
+        nfe = NetworkFailoverEngine(mgr.cfg_mgr, mgr.journal, elevation=mgr.elevation)
+        if act == "discover":
+            ifaces = [
+                {"name": i.name, "kind": i.kind, "is_up": i.is_up, "ipv4": i.ipv4, "speed_mbps": i.speed_mbps}
+                for i in nfe.discover_interfaces()
+            ]
+            return {"ok": True, "interfaces": ifaces}
+        if act == "status":
+            snap = nfe.current_snapshot(config)
+            return {
+                "ok": True,
+                "enabled": bool(getattr(config, "failover_enabled", True)),
+                "state": snap.state,
+                "primary": snap.primary_iface,
+                "backup": snap.backup_iface,
+                "active": snap.active_iface,
+                "last_probe": snap.last_probe_reason,
+                "last_rtt_ms": snap.last_rtt_ms,
+            }
+        if perm == "read_only":
+            return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1)."}
+        if act == "setup_dynamic":
+            snap, msg, ifaces = nfe.configure_dynamic_failover(
+                config,
+                primary=str(args.get("primary") or "auto"),
+                backup=str(args.get("backup") or "auto"),
+                prefer_ethernet_primary=bool(args.get("prefer_ethernet_primary", True)),
+                ping_interval_sec=args.get("ping_interval_sec"),
+                recovery_stable_sec=args.get("recovery_stable_sec"),
+            )
+            return {
+                "ok": True,
+                "message": msg,
+                "state": snap.state,
+                "primary": snap.primary_iface,
+                "backup": snap.backup_iface,
+                "active": snap.active_iface,
+                "interfaces": ifaces,
+            }
+        if act == "test_failover":
+            snap = nfe.force_failover(config)
+            return {"ok": True, "state": snap.state, "active": snap.active_iface, "note": snap.last_transition_note}
+        if act == "recover_primary":
+            snap = nfe.force_recover(config)
+            return {"ok": True, "state": snap.state, "active": snap.active_iface, "note": snap.last_transition_note}
+        if act == "disable":
+            config.failover_enabled = False
+            mgr.cfg_mgr.save(config)
+            return {"ok": True, "enabled": False, "message": "Dynamic network failover disabled."}
+        return {"ok": False, "error": f"Unknown network failover action: {act}"}
+
     if name == "astra_lan_and_sinkhole":
         act = str(args.get("action") or "scan_lan").strip().lower()
         from .adblock_shield import AstraShieldManager

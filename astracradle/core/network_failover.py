@@ -533,3 +533,87 @@ class NetworkFailoverEngine:
         if not notes:
             notes.append(f"Failover engine healthy ({prim} -> {back}, ping {config.failover_ping_interval_sec:.0f}s, recovery {config.failover_recovery_stable_sec:.0f}s)")
         return repaired, "; ".join(notes)
+
+    def configure_dynamic_failover(
+        self,
+        config: AppConfig,
+        *,
+        primary: str = "auto",
+        backup: str = "auto",
+        prefer_ethernet_primary: bool = True,
+        ping_interval_sec: float | None = None,
+        failure_threshold: int | None = None,
+        min_hold_sec: float | None = None,
+        recovery_stable_sec: float | None = None,
+        seamless: bool = True,
+        enabled: bool = True,
+    ) -> tuple[FailoverSnapshot, str, list[dict[str, object]]]:
+        """Dynamically discovers live Ethernet/Wi-Fi/USB-tether interfaces and configures primary->backup failover."""
+        ifaces = self.discover_interfaces()
+        up_ifaces = [i for i in ifaces if i.is_up] or list(ifaces)
+
+        chosen_prim = primary.strip() or "auto"
+        chosen_back = backup.strip() or "auto"
+
+        if chosen_prim == "auto":
+            eth = [i for i in up_ifaces if i.kind == "ethernet"]
+            wifi = [i for i in up_ifaces if i.kind == "wifi"]
+            if prefer_ethernet_primary and eth:
+                chosen_prim = eth[0].name
+            elif wifi:
+                chosen_prim = wifi[0].name
+            elif up_ifaces:
+                chosen_prim = up_ifaces[0].name
+
+        if chosen_back == "auto":
+            candidates = [i for i in up_ifaces if i.name != chosen_prim]
+            wifi_c = [i for i in candidates if i.kind == "wifi"]
+            usb_c = [i for i in candidates if i.kind in ("usb_tether", "bluetooth_pan")]
+            eth_c = [i for i in candidates if i.kind == "ethernet"]
+            if wifi_c:
+                chosen_back = wifi_c[0].name
+            elif usb_c:
+                chosen_back = usb_c[0].name
+            elif eth_c:
+                chosen_back = eth_c[0].name
+            elif candidates:
+                chosen_back = candidates[0].name
+
+        config.failover_enabled = bool(enabled)
+        config.failover_seamless_switch = bool(seamless)
+        config.failover_primary_interface = chosen_prim
+        config.failover_backup_interface = chosen_back
+        if ping_interval_sec is not None:
+            config.failover_ping_interval_sec = max(2.0, float(ping_interval_sec))
+        if failure_threshold is not None:
+            config.failover_failure_threshold = max(1, int(failure_threshold))
+        if min_hold_sec is not None:
+            config.failover_min_hold_sec = max(0.0, float(min_hold_sec))
+        if recovery_stable_sec is not None:
+            config.failover_recovery_stable_sec = max(5.0, float(recovery_stable_sec))
+        self.cfg_mgr.save(config)
+
+        snap = self.evaluate_step(config, apply_routes=False)
+        iface_dicts = [
+            {
+                "name": i.name,
+                "kind": i.kind,
+                "is_up": i.is_up,
+                "ipv4": i.ipv4,
+                "speed_mbps": i.speed_mbps,
+            }
+            for i in ifaces
+        ]
+        msg = (
+            f"Dynamic failover configured: Primary={snap.primary_iface} -> Backup={snap.backup_iface} "
+            f"(Seamless={config.failover_seamless_switch}, State={snap.state})"
+        )
+        if self.journal is not None:
+            self.journal.log_event(
+                "NetworkFailover",
+                "configure_dynamic_failover",
+                msg,
+                "Dynamically bound primary and backup network interfaces for zero-drop failover",
+                "ok",
+            )
+        return snap, msg, iface_dicts

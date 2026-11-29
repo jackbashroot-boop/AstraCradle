@@ -528,6 +528,96 @@ class GpuPowerAndFanController:
         self.journal.log_event("GpuPowerFan", f"apply_{prof.profile_id}", msg, prof.description, "ok")
         return True, msg, cmd
 
+    @staticmethod
+    def evaluate_blended_fan_target(
+        cpu_temp_c: float | None,
+        gpu_temp_c: float | None,
+        curve_points: list[list[int]] | list[tuple[int, int]],
+        *,
+        gpu_weight: float = 0.65,
+    ) -> dict[str, float]:
+        """CoolerControl-style multi-sensor blended fan target evaluator across CPU & GPU thermals."""
+        pts = clamp_fan_curve_points(curve_points)
+        temps: list[tuple[float, float]] = []
+        if cpu_temp_c is not None:
+            temps.append((float(cpu_temp_c), max(0.0, 1.0 - gpu_weight)))
+        if gpu_temp_c is not None:
+            temps.append((float(gpu_temp_c), gpu_weight))
+        blended = (
+            sum(t * w for t, w in temps) / sum(w for _, w in temps)
+            if temps
+            else 50.0
+        )
+        # Piecewise linear interpolation along curve_points
+        fan_pct = float(pts[-1][1])
+        if blended <= pts[0][0]:
+            fan_pct = float(pts[0][1])
+        else:
+            for idx in range(len(pts) - 1):
+                t0, f0 = pts[idx]
+                t1, f1 = pts[idx + 1]
+                if t0 <= blended <= t1 and t1 > t0:
+                    ratio = (blended - t0) / float(t1 - t0)
+                    fan_pct = f0 + ratio * (f1 - f0)
+                    break
+        return {
+            "blended_temp_c": round(blended, 1),
+            "target_fan_percent": round(fan_pct, 1),
+        }
+
+    @staticmethod
+    def probe_aio_pump_headers() -> list[dict[str, object]]:
+        """Probes Linux hwmon AIO pump / chassis fan headers via psutil.sensors_fans() & sysfs."""
+        headers: list[dict[str, object]] = []
+        try:
+            fans = psutil.sensors_fans() or {}  # type: ignore[attr-defined]
+            for chip, entries in sorted(fans.items()):
+                for idx, ent in enumerate(entries):
+                    lbl = ent.label or f"{chip}#{idx}"
+                    low = f"{chip} {lbl}".lower()
+                    role = "aio_pump" if any(k in low for k in ("pump", "aio", "water", "liquid")) else (
+                        "gpu_fan" if any(k in low for k in ("amdgpu", "nvidia", "gpu")) else "chassis_or_cpu"
+                    )
+                    headers.append({"chip": chip, "label": lbl, "rpm": int(ent.current), "role": role})
+        except Exception:
+            pass
+        return headers
+
+    @staticmethod
+    def build_gpu_tuning_policy(
+        *,
+        core_clock_offset_mhz: int = 0,
+        mem_clock_offset_mhz: int = 0,
+        undervolt_mv: int = 0,
+        power_cap_w: int | None = None,
+    ) -> dict[str, object]:
+        """LACT/CoreCtrl-style GPU overclocking, undervolting & amdgpu.ppfeaturemask check helper."""
+        core_off = max(-400, min(300, int(core_clock_offset_mhz)))
+        mem_off = max(-500, min(1200, int(mem_clock_offset_mhz)))
+        uv = max(-150, min(0, int(undervolt_mv)))
+        pp_enabled = False
+        if platform.system() == "Linux" and Path("/proc/cmdline").exists():
+            try:
+                cmdl = Path("/proc/cmdline").read_text(encoding="utf-8", errors="ignore")
+                pp_enabled = "amdgpu.ppfeaturemask=0xffffffff" in cmdl.lower()
+            except OSError:
+                pass
+        cmds: list[str] = []
+        if shutil.which("nvidia-smi") and power_cap_w is not None:
+            cmds.append(f"sudo nvidia-smi -pl {max(50, int(power_cap_w))}")
+        if platform.system() == "Linux":
+            if not pp_enabled:
+                cmds.append("# AMD RDNA Overdrive kernel param: amdgpu.ppfeaturemask=0xffffffff")
+            cmds.append(f"# Target core offset: {core_off:+d} MHz | VRAM offset: {mem_off:+d} MHz | Undervolt: {uv} mV")
+        return {
+            "core_clock_offset_mhz": core_off,
+            "mem_clock_offset_mhz": mem_off,
+            "undervolt_mv": uv,
+            "power_cap_w": power_cap_w,
+            "amdgpu_ppfeaturemask_enabled": pp_enabled,
+            "preview_commands": cmds,
+        }
+
 
 class StandaloneBuildRunner:
     """Checks packaging readiness and triggers standalone installer/binary generation."""
