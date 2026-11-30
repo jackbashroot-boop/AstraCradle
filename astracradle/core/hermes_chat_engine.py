@@ -580,9 +580,9 @@ class HermesChatMixin:
         if _kw(low, "custom tool", "custom_tool", "forge", "macro", "combine", "automate", "workflow", "template", "playbook", "sop", "standard operating"):
             selected_names.update({"astra_custom_tool_forge", "astra_sop_templates"})
 
-        if _kw(low, "scan", "fix", "autofix", "heal", "clean", "cleanup", "ram", "cpu", "gpu", "thermal", "thermals", "temp", "fan", "fans", "probalance", "process", "processes", "kill", "startup", "autorun", "autoruns", "rollback", "undo", "dependency", "dependencies", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus", "slow", "bottleneck", "bottlenecks"):
+        if _kw(low, "scan", "fix", "autofix", "heal", "clean", "cleanup", "ram", "cpu", "gpu", "thermal", "thermals", "temp", "fan", "fans", "probalance", "process", "processes", "kill", "startup", "autorun", "autoruns", "rollback", "undo", "dependency", "dependencies", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus", "slow", "bottleneck", "bottlenecks", "attack", "lockdown", "defense", "tamper", "protect", "intrusion"):
             selected_names.update({
-                "astra_file_guardian", "cron_schedule", "astra_journal_and_crashes",
+                "astra_file_guardian", "cron_schedule", "astra_journal_and_crashes", "astra_self_defense",
                 "astra_full_os_autofix", "astra_deep_scan", "astra_fix_safe", "astra_process_lookup", "astra_process_manage",
                 "astra_probalance_and_profile", "astra_startup_audit", "astra_self_heal_repair",
                 "astra_rollback_undo", "astra_dependencies", "astra_pc_usage_summary",

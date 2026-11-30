@@ -25,6 +25,9 @@ OPTIONAL_THIRD_PARTY_PKGS = (
 
 OPTIONAL_FEATURE_MODULES = (
     "astracradle.core.astrabeam",
+    "astracradle.core.active_defense",
+    "astracradle.core.dual_link_optimizer",
+    "astracradle.core.sunshine_moonlight_optimizer",
     "astracradle.core.hermes_agent",
     "astracradle.core.wifi_mesh",
     "astracradle.core.wifi_channel_optimizer",

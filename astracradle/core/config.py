@@ -465,6 +465,9 @@ class AppConfig:
     stream_opt_profile: str = "auto"
     stream_opt_mtu_safe_tailscale: bool = True
     stream_opt_udp_buffers: bool = True
+    auto_self_defense_enabled: bool = True
+    auto_defense_lockdown_on_attack: bool = True
+    auto_defense_tripwire_threshold: int = 5
     wifi_mesh_uplink: str = ""
     wifi_mesh_ssid: str = "AstraMesh-Array"
     wifi_mesh_band: str = "5 GHz"
@@ -925,6 +928,30 @@ class ConfigManager:
         filtered["astrabeam_lockout_seconds"] = _safe_int(filtered.get("astrabeam_lockout_seconds"), defaults.astrabeam_lockout_seconds, 30, 3600)
         if "astrabeam_pin" in filtered:
             filtered["astrabeam_pin"] = str(filtered["astrabeam_pin"] or "")[:12]
+
+        filtered["dual_link_max_latency_spike_ms"] = _safe_float(
+            filtered.get("dual_link_max_latency_spike_ms"), defaults.dual_link_max_latency_spike_ms, 10.0, 5000.0
+        )
+        filtered["failover_ping_targets"] = _safe_str_list(
+            filtered.get("failover_ping_targets"), defaults.failover_ping_targets
+        )
+        if filtered.get("stream_opt_profile") not in ("auto", "lan_120fps", "tailscale_direct", "low_latency", "mobile_battery"):
+            filtered["stream_opt_profile"] = defaults.stream_opt_profile
+        filtered["auto_defense_tripwire_threshold"] = _safe_int(
+            filtered.get("auto_defense_tripwire_threshold"), defaults.auto_defense_tripwire_threshold, 2, 50
+        )
+        for bool_k in (
+            "dual_link_enabled",
+            "dual_link_prefer_ethernet",
+            "dual_link_hold_two_channels",
+            "dual_link_defer_switch_during_game",
+            "stream_opt_mtu_safe_tailscale",
+            "stream_opt_udp_buffers",
+            "auto_self_defense_enabled",
+            "auto_defense_lockdown_on_attack",
+        ):
+            if bool_k in filtered and not isinstance(filtered[bool_k], bool):
+                filtered[bool_k] = getattr(defaults, bool_k)
 
         for str_k in (
             "theme",

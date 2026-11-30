@@ -187,6 +187,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         self.thermal_spc = thermal_spc
         self.gpu_pwr = gpu_pwr
         self.catalog_scanner = catalog_scanner
+        self._active_defense = None
         self.adblock_shield = adblock_shield
         self.lan_tv_shield = lan_tv_shield
         self._fast_pull_started = False
@@ -231,6 +232,13 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         self._ollama_proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
         self._load_runtime_model_health()
+
+    def get_active_defense(self):
+        if self._active_defense is None:
+            from .active_defense import ActiveSelfDefenseEngine
+
+            self._active_defense = ActiveSelfDefenseEngine(self.cfg_mgr, self.journal)
+        return self._active_defense
 
     # ------------------------------------------------------------------
     # Workspace, .env & Markdown Memory Initialization
@@ -2483,6 +2491,21 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         *,
         allow_subagent: bool = True,
     ) -> dict[str, Any]:
+        args = args if isinstance(args, dict) else {}
+        try:
+            defense = self.get_active_defense()
+            decision = defense.inspect_and_guard_tool_call(name, args, config)
+            if not decision.allowed:
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "defense_severity": decision.severity,
+                    "lockdown_active": decision.lockdown_active,
+                    "incident_count": decision.incident_count,
+                    "error": decision.reason,
+                }
+        except Exception:
+            pass
         adapter = get_os_adapter()
         perm = self._effective_permission_level(config)
         try:

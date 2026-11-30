@@ -868,6 +868,20 @@ def _cached_base_tool_schemas() -> tuple[dict[str, Any], ...]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "astra_self_defense",
+                "description": "Inspect Astra Active Self-Defense status, run an automatic self-tamper & host-exposure protection sweep, or clear tripwire lockdown.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["status", "sweep", "clear_lockdown"]},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
     )
 
 

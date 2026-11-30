@@ -57,6 +57,27 @@ def handle_network_tool(
             "best_6_channel": res.best_6_channel,
         }
 
+    if name == "astra_self_defense":
+        act = str(args.get("action") or "status").strip().lower()
+        defense = mgr.get_active_defense()
+        if act == "clear_lockdown":
+            if perm == "read_only" and not defense.lockdown_active:
+                return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode."}
+            ok, msg = defense.clear_lockdown(config)
+            return {"ok": ok, "message": msg, "lockdown_active": defense.lockdown_active}
+        rep = defense.protect_self_and_system(config, auto_protect=(act == "sweep"))
+        return {
+            "ok": rep.ok,
+            "lockdown_active": rep.lockdown_active,
+            "summary": rep.summary,
+            "actions_taken": rep.actions_taken,
+            "warnings": rep.warnings,
+            "blocked_attempts_recent": rep.blocked_attempts_recent,
+            "permissions_hardened": rep.permissions_hardened,
+            "config_healed": rep.config_healed,
+            "sunshine_upnp_hardened": rep.sunshine_upnp_hardened,
+        }
+
     if name == "astra_stream_optimize":
         act = str(args.get("action") or "audit").strip().lower()
         from .sunshine_moonlight_optimizer import SunshineMoonlightOptimizer

@@ -1374,6 +1374,9 @@ class AstraBeamServer:
                 if not self._check_tailscale_acl():
                     return
                 cip = self._client_ip()
+                if server_ref.is_ip_locked_out(cip):
+                    self._send_json(429, {"ok": False, "error": "Too many failed attempts; IP temporarily locked out."})
+                    return
                 parsed = urllib.parse.urlparse(self.path)
                 qs = urllib.parse.parse_qs(parsed.query)
                 if parsed.path in ("/", "/watch", "/iphone"):
@@ -1413,6 +1416,9 @@ class AstraBeamServer:
                     self.wfile.write(raw)
                     return
                 if parsed.path == "/api/status":
+                    if not server_ref.verify_token(self._authed_token(qs), cip):
+                        self._send_json(401, {"ok": False, "error": "Unauthorized"})
+                        return
                     self._send_json(
                         200,
                         {

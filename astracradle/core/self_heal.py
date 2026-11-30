@@ -407,6 +407,29 @@ class SelfHealEngine:
         except Exception as exc:
             out.append(self._record("Network Failover State Guard", "warning", f"Failover check note: {exc}"))
 
+        # 8. Active Self-Defense & Host Exposure Guard
+        try:
+            from .active_defense import ActiveSelfDefenseEngine
+
+            asd = ActiveSelfDefenseEngine(self.cfg_mgr, self.journal)
+            rep_d = asd.protect_self_and_system(
+                config,
+                auto_protect=bool(getattr(config, "auto_self_defense_enabled", True)),
+                sunshine_conf_path=sunshine_conf_path,
+            )
+            repaired_any = bool(rep_d.actions_taken)
+            status_d = "warning" if rep_d.warnings else ("repaired" if repaired_any else "ok")
+            out.append(
+                self._record(
+                    "Active Self-Defense & Host Shield",
+                    status_d,
+                    rep_d.summary,
+                    repaired=repaired_any,
+                )
+            )
+        except Exception as exc:
+            out.append(self._record("Active Self-Defense & Host Shield", "warning", f"Active defense note: {exc}"))
+
         rep_cnt = sum(1 for r in out if r.repaired_automatically)
         self.journal.log_event(
             component="SelfHealEngine",

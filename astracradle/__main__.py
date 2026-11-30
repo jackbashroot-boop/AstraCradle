@@ -162,6 +162,18 @@ def run_cli(args: argparse.Namespace) -> int:
             print(f"  * {rec}")
         return 0
 
+    if args.self_defense:
+        from .core.active_defense import ActiveSelfDefenseEngine
+
+        asd = ActiveSelfDefenseEngine(cfg_mgr, journal)
+        rep = asd.protect_self_and_system(cfg, auto_protect=True)
+        print(rep.summary)
+        for act in rep.actions_taken:
+            print(f"  [AUTO-PROTECT] {act}")
+        for warn in rep.warnings:
+            print(f"  [WARNING] {warn}")
+        return 0 if rep.ok else 1
+
     if args.deps_status:
         from .core.dependency_library import DependencyLibraryManager
 
@@ -1169,6 +1181,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wifi-restore", action="store_true", help="Restore NetworkManager Wi-Fi band/BSSID/power-save defaults.")
     parser.add_argument("--dual-link", action="store_true", help="Inspect/plan Dual-Link Hold (Ethernet primary + Wi-Fi standby or dual Wi-Fi channels / Wi-Fi 7 MLO).")
     parser.add_argument("--stream-optimize", action="store_true", help="Audit Direct & Astra-Assisted Sunshine/Moonlight paths, Tailscale DERP relays, MTU & UDP buffers.")
+    parser.add_argument("--self-defense", action="store_true", help="Run Active Self-Defense & Host Protection sweep (config/permissions/UPnP/hosts/BadUSB).")
     parser.add_argument("--scan-rf-waves", action="store_true", help="Scan live RX/TX bandwidth & 2.4/5/6 GHz + Bluetooth radio waves.")
     parser.add_argument("--scan-catalog", action="store_true", help="Scan all mounted drives & programs into SQLite catalog and check Known-Issues DB.")
     parser.add_argument("--passive-check", action="store_true", help="Run low-CPU passive incremental file check & detect newly installed programs.")
@@ -1316,6 +1329,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.failover_status
         or args.dual_link
         or args.stream_optimize
+        or args.self_defense
         or args.failover_tick
         or args.failover_watch
         or args.deps_status
