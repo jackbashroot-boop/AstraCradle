@@ -729,6 +729,38 @@ class ModuleAndUpdateManager:
         if res.update_available and (base_dir / ".git").exists() and shutil.which("git"):
             git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
             try:
+                # Heal any leftover interrupted rebase/merge state and clear generated _build_info.json drift
+                git_meta_dir = base_dir / ".git"
+                if (git_meta_dir / "REBASE_HEAD").exists() or (git_meta_dir / "rebase-merge").exists() or (git_meta_dir / "rebase-apply").exists():
+                    subprocess.run(
+                        ["git", "-C", str(base_dir), "rebase", "--abort"],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        stdin=subprocess.DEVNULL,
+                        env=git_env,
+                        check=False,
+                    )
+                if (git_meta_dir / "MERGE_HEAD").exists():
+                    subprocess.run(
+                        ["git", "-C", str(base_dir), "merge", "--abort"],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        stdin=subprocess.DEVNULL,
+                        env=git_env,
+                        check=False,
+                    )
+                subprocess.run(
+                    ["git", "-C", str(base_dir), "checkout", "--", "astracradle/_build_info.json"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    stdin=subprocess.DEVNULL,
+                    env=git_env,
+                    check=False,
+                )
+
                 br_proc = subprocess.run(
                     ["git", "-C", str(base_dir), "rev-parse", "--abbrev-ref", "HEAD"],
                     capture_output=True,
@@ -783,7 +815,6 @@ class ModuleAndUpdateManager:
                     )
                 if pull.returncode == 0:
                     info = self.get_local_build_info(repo_dir=base_dir)
-                    self.write_build_info_file(base_dir / "astracradle", info)
                     if run_pip:
                         # Skip slow PyPI build-isolated pip rebuild when package is already editable from base_dir
                         pkg_dir = (base_dir / "astracradle").resolve()
