@@ -247,6 +247,23 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self.cfg_mgr = ConfigManager(base_dir=base_dir)
         self.config_obj: AppConfig = self.cfg_mgr.load()
         self.journal = ForensicJournal(self.cfg_mgr)
+        from ..core.settings_profile import UserSettingsProfileManager
+
+        self.settings_profile = UserSettingsProfileManager(self.cfg_mgr, self.journal)
+        self._post_update_settings_notice: str = ""
+        if self.settings_profile.has_pending_post_update_reload():
+            ok_rel, _, scan_rep = self.settings_profile.scan_and_reload_after_update(
+                self.config_obj,
+                force=True,
+                keep_startup_reload_marker=False,
+            )
+            self._post_update_settings_notice = (
+                f"Post-update settings scanned ({scan_rep.summary()}) & reloaded automatically."
+                if ok_rel
+                else f"Post-update settings scan blocked corrupt reload ({'; '.join(scan_rep.errors[:2])})."
+            )
+        elif not self.settings_profile.profile_path.exists():
+            self.settings_profile.save_profile(self.config_obj, source="startup_init")
         self.rollback_mgr = RollbackManager(self.cfg_mgr)
         self.executor = GuardedExecutor(self.cfg_mgr, self.rollback_mgr, self.journal)
         self.elevation = ElevationRunner(password_prompt_cb=self._prompt_sudo_password)
@@ -594,6 +611,9 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self.bind("<Configure>", self._on_root_configure)
         self.bind("<Unmap>", self._on_window_unmap)
         self._drain_ui_queue()
+        if show_startup_popups and getattr(self, "_post_update_settings_notice", ""):
+            _notice_txt = str(self._post_update_settings_notice)
+            self.after(900, lambda t=_notice_txt: self.show_toast(t, important=True))
 
         # Respect explicit permission before first full-computer diagnostic pull on interactive first launch
         if show_startup_popups and not self.config_obj.setup_wizard_completed:

@@ -162,6 +162,29 @@ def build_settings_page(app: Any) -> None:
         command=app._on_reapply_install_memory,
     ).pack(side="right", padx=4, pady=6)
 
+    prof_row = ctk.CTkFrame(upd_card, fg_color=p.bg_elevated, corner_radius=8)
+    prof_row.pack(fill="x", padx=16, pady=(0, 8))
+    app.settings_profile_lbl = ctk.CTkLabel(
+        prof_row,
+        text=app._format_settings_profile_summary(),
+        font=app.fonts["mono_small"],
+        text_color=p.text_secondary,
+        justify="left",
+        wraplength=app._content_wrap(280),
+        anchor="w",
+    )
+    app.settings_profile_lbl.pack(side="left", fill="x", expand=True, padx=10, pady=8)
+    ctk.CTkButton(
+        prof_row,
+        text="Scan & Reload Settings",
+        width=172,
+        height=26,
+        fg_color=p.accent_cyan,
+        text_color="#071217",
+        font=app.fonts["caption"],
+        command=app.on_scan_and_reload_settings_profile,
+    ).pack(side="right", padx=10, pady=6)
+
     for mod in app.updater.list_modules():
         mrow = ctk.CTkFrame(upd_card, fg_color=p.bg_elevated, corner_radius=8)
         mrow.pack(fill="x", padx=16, pady=2)

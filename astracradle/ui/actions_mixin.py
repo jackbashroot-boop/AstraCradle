@@ -365,6 +365,8 @@ class AstraCradleActionsMixin:
                 if not self.winfo_exists():
                     return
                 self._refresh_install_memory_label()
+                self._refresh_settings_profile_label()
+                self._sync_ui_vars_from_config()
                 new_info = self.updater.get_local_build_info(repo_dir=repo_root)
                 if hasattr(self, "settings_ver_lbl") and self.settings_ver_lbl.winfo_exists():
                     self.settings_ver_lbl.configure(text=f"{__app_name__} · {new_info['display_version']}")
@@ -477,6 +479,8 @@ class AstraCradleActionsMixin:
                         msg = f"{msg} ({'; '.join(reapplied)})"
                     self.cfg_mgr.save(self.config_obj)
                     self._refresh_install_memory_label()
+                    self._refresh_settings_profile_label()
+                    self._sync_ui_vars_from_config()
                 self.upd_status_lbl.configure(text=msg)
                 self.show_toast(msg, important=True)
                 return
@@ -549,6 +553,8 @@ class AstraCradleActionsMixin:
                             if not self.winfo_exists():
                                 return
                             self._refresh_install_memory_label()
+                            self._refresh_settings_profile_label()
+                            self._sync_ui_vars_from_config()
                             new_info = self.updater.get_local_build_info(repo_dir=repo_root)
                             if hasattr(self, "settings_ver_lbl") and self.settings_ver_lbl.winfo_exists():
                                 self.settings_ver_lbl.configure(text=f"{__app_name__} · {new_info['display_version']}")
@@ -661,6 +667,56 @@ class AstraCradleActionsMixin:
         self.updater.clear_install_memory()
         self._refresh_install_memory_label()
         self.show_toast("Cleared remembered machine install history.")
+
+    def _format_settings_profile_summary(self) -> str:
+        last_scan = self.settings_profile.load_last_scan_status()
+        status_txt = (
+            str(last_scan.get("summary") or "Verified")
+            if isinstance(last_scan, dict)
+            else "Ready (pre-load scan active on every GitHub update)"
+        )
+        return (
+            f"Verified User Settings File: {self.settings_profile.profile_path}\n"
+            f"Last Scan Status: {status_txt}"
+        )
+
+    def _refresh_settings_profile_label(self) -> None:
+        if hasattr(self, "settings_profile_lbl") and self.settings_profile_lbl.winfo_exists():
+            self.settings_profile_lbl.configure(text=self._format_settings_profile_summary())
+
+    def _sync_ui_vars_from_config(self) -> None:
+        var_map = {
+            "set_update_repo_var": self.config_obj.update_repo_url,
+            "theme_var": self.config_obj.theme,
+            "scale_var": self.config_obj.ui_scale,
+            "lang_var": self.config_obj.language,
+            "prof_var": self.config_obj.active_profile,
+        }
+        for attr, val in var_map.items():
+            var_obj = getattr(self, attr, None)
+            if var_obj is not None:
+                try:
+                    var_obj.set(val)
+                except Exception:
+                    pass
+
+    def on_scan_and_reload_settings_profile(self) -> None:
+        ok_rel, _, scan_rep = self.settings_profile.scan_and_reload_after_update(
+            self.config_obj, force=True, keep_startup_reload_marker=False
+        )
+        self._sync_ui_vars_from_config()
+        self._refresh_settings_profile_label()
+        if ok_rel:
+            self.show_toast(
+                f"Settings scanned ({scan_rep.summary()}) & reloaded cleanly.",
+                color=self.palette.accent_jade,
+                important=True,
+            )
+        else:
+            self.show_toast(
+                f"Blocked corrupt settings reload: {'; '.join(scan_rep.errors[:2])}",
+                important=True,
+            )
 
     def on_install_update_bundle(self) -> None:
         picked = filedialog.askopenfilename(

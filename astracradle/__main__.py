@@ -24,10 +24,17 @@ def run_cli(args: argparse.Namespace) -> int:
     from .core.rollback import RollbackManager
     from .core.scripts_engine import ScriptsEngine
     from .core.self_heal import SelfHealEngine
+    from .core.settings_profile import UserSettingsProfileManager
     from .core.telemetry import TelemetryCollector
 
     cfg_mgr = ConfigManager(base_dir=args.config_dir)
     cfg = cfg_mgr.load()
+    journal = ForensicJournal(cfg_mgr)
+    settings_profile = UserSettingsProfileManager(cfg_mgr, journal)
+    if settings_profile.has_pending_post_update_reload():
+        _, cfg, _ = settings_profile.scan_and_reload_after_update(
+            cfg, force=True, keep_startup_reload_marker=False
+        )
     if args.profile and args.profile in SITUATION_PROFILES:
         cfg.apply_profile(args.profile)
         cfg_mgr.save(cfg)
@@ -36,7 +43,6 @@ def run_cli(args: argparse.Namespace) -> int:
         override=args.os or cfg.os_adapter_override,
         custom_protected_paths=cfg.custom_protected_paths,
     )
-    journal = ForensicJournal(cfg_mgr)
     rollback_mgr = RollbackManager(cfg_mgr)
     executor = GuardedExecutor(cfg_mgr, rollback_mgr, journal)
     scripts_engine = ScriptsEngine(cfg_mgr, executor, journal)
@@ -561,6 +567,26 @@ def run_cli(args: argparse.Namespace) -> int:
         if ok:
             lifecycle.install_shortcuts(Path(__file__).resolve().parents[1])
         return 0 if ok else 1
+
+    if args.scan_settings or args.reload_settings:
+        if not settings_profile.profile_path.exists():
+            settings_profile.save_profile(cfg, source="cli_init")
+        if args.reload_settings:
+            ok_rel, cfg, rep = settings_profile.scan_and_reload_after_update(
+                cfg, force=True, keep_startup_reload_marker=False
+            )
+            print(f"User Settings Pre-Load Scan & Reload: {'OK' if ok_rel else 'BLOCKED'} — {rep.summary()}")
+        else:
+            rep = settings_profile.scan_settings_file(settings_profile.profile_path, reference_cfg=cfg)
+            print(f"User Settings Scan ({settings_profile.profile_path}): {rep.summary()}")
+            ok_rel = rep.safe_to_load
+        for err in rep.errors:
+            print(f"  [ERROR] {err}")
+        for warn in rep.warnings:
+            print(f"  [WARN] {warn}")
+        for fix in rep.repairs:
+            print(f"  [FIXED] {fix}")
+        return 0 if ok_rel else 1
 
     if args.self_check:
         events, audits = self_heal.run_full_self_heal(adapter, cfg)
@@ -1224,6 +1250,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mesh-ssid", type=str, default=None, help="Mesh Array SSID name for --mesh-plan.")
     parser.add_argument("--mesh-band", type=str, default=None, help="Preferred Mesh band ('5 GHz', '2.4 GHz', '6 GHz') for --mesh-plan.")
     parser.add_argument("--check-updates", action="store_true", help="Check GitHub repo first, then local bundles, and apply updates.")
+    parser.add_argument("--scan-settings", action="store_true", help="Scan user_settings_profile.json for issues or errors without reloading.")
+    parser.add_argument("--reload-settings", action="store_true", help="Scan user_settings_profile.json for issues or errors and reload if safe.")
     parser.add_argument("--set-update-repo", type=str, default=None, help="Set default GitHub repo URL checked before local updates.")
     parser.add_argument("--install-update", type=str, default=None, help="Install a newer AstraCradle-vX.Y.Z-bundle.zip/.tar.gz update.")
     parser.add_argument("--uninstall", action="store_true", help="Run safe interactive clean uninstaller.")
@@ -1341,6 +1369,8 @@ def main(argv: list[str] | None = None) -> int:
         or args.beam_connect
         or args.benchmark_report
         or args.check_updates
+        or args.scan_settings
+        or args.reload_settings
         or args.set_update_repo
         or args.install_update
         or args.uninstall

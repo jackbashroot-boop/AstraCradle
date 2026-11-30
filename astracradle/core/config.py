@@ -1004,7 +1004,7 @@ class ConfigManager:
             self.save(cfg)
             return cfg
 
-    def save(self, cfg: AppConfig) -> None:
+    def save(self, cfg: AppConfig, *, sync_profile: bool = True) -> None:
         self.ensure_directories()
         cfg.last_updated = utc_now_iso()
         payload = json.dumps(asdict(cfg), indent=2).encode("utf-8")
@@ -1015,3 +1015,13 @@ class ConfigManager:
         tmp_bak.write_bytes(payload)
         os.replace(tmp_bak, self.config_bak_path)
         self._write_checksum("config.json", self.sha256_bytes(payload))
+        if sync_profile and not getattr(self, "_skip_profile_sync", False):
+            try:
+                from .settings_profile import UserSettingsProfileManager
+
+                self._skip_profile_sync = True
+                UserSettingsProfileManager(self).save_profile(cfg, source="config_save")
+            except Exception:
+                pass
+            finally:
+                self._skip_profile_sync = False

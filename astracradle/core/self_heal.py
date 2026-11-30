@@ -430,6 +430,48 @@ class SelfHealEngine:
         except Exception as exc:
             out.append(self._record("Active Self-Defense & Host Shield", "warning", f"Active defense note: {exc}"))
 
+        # 9. Verified User Settings Profile Guard (pre-load issue/error scanner)
+        try:
+            from .settings_profile import UserSettingsProfileManager
+
+            spm = UserSettingsProfileManager(self.cfg_mgr, self.journal)
+            if spm.profile_path.exists():
+                srep = spm.scan_settings_file(spm.profile_path, reference_cfg=config)
+                if not srep.safe_to_load and spm.profile_bak_path.exists():
+                    ok_rec, _, rec_rep = spm.scan_and_reload_after_update(
+                        config, force=True, keep_startup_reload_marker=False
+                    )
+                    out.append(
+                        self._record(
+                            "User Settings Profile Guard",
+                            "repaired" if ok_rec else "warning",
+                            f"Recovered user_settings_profile.json: {rec_rep.summary()}",
+                            repaired=ok_rec,
+                        )
+                    )
+                else:
+                    st = "ok" if srep.ok and not srep.warnings else ("repaired" if srep.repairs else "warning")
+                    out.append(
+                        self._record(
+                            "User Settings Profile Guard",
+                            st,
+                            f"{spm.profile_path.name}: {srep.summary()}",
+                            repaired=bool(srep.repairs),
+                        )
+                    )
+            else:
+                spm.save_profile(config, source="self_heal_init")
+                out.append(
+                    self._record(
+                        "User Settings Profile Guard",
+                        "repaired",
+                        f"Initialized {spm.profile_path.name} with SHA-256 verification",
+                        repaired=True,
+                    )
+                )
+        except Exception as exc:
+            out.append(self._record("User Settings Profile Guard", "warning", f"Settings profile note: {exc}"))
+
         rep_cnt = sum(1 for r in out if r.repaired_automatically)
         self.journal.log_event(
             component="SelfHealEngine",

@@ -24,6 +24,7 @@ from .config import AppConfig, ConfigManager
 from .crypto import verify_ed25519
 from .journal import ForensicJournal
 from .models import PluginModuleInfo, UpdateCheckResult, utc_now_iso
+from .settings_profile import UserSettingsProfileManager
 
 
 class ModuleAndUpdateManager:
@@ -32,6 +33,7 @@ class ModuleAndUpdateManager:
     def __init__(self, cfg_mgr: ConfigManager, journal: ForensicJournal) -> None:
         self.cfg_mgr = cfg_mgr
         self.journal = journal
+        self.settings_profile = UserSettingsProfileManager(cfg_mgr, journal)
         self.install_memory_path = self.cfg_mgr.base_dir / "machine_install_memory.json"
         self.install_memory_bak_path = self.cfg_mgr.base_dir / "machine_install_memory.json.bak"
 
@@ -719,7 +721,20 @@ class ModuleAndUpdateManager:
     ) -> tuple[bool, str]:
         """Pulls update from the configured GitHub repo first (updating git clone directly if present), then falls back to zip/local bundles."""
         try:
-            self.cfg_mgr.save(config)
+            # If user edited user_settings_profile.json directly before updating, scan & apply it first; otherwise snapshot active config
+            if self.settings_profile.profile_path.exists() and self.cfg_mgr.config_path.exists():
+                if self.settings_profile.profile_path.stat().st_mtime > self.cfg_mgr.config_path.stat().st_mtime + 0.5:
+                    self.settings_profile.scan_and_reload_after_update(
+                        config, force=True, keep_startup_reload_marker=True
+                    )
+            self.cfg_mgr.save(config, sync_profile=False)
+            pre_info = self.get_local_build_info(repo_dir=repo_dir)
+            self.settings_profile.save_profile(
+                config,
+                source="pre_github_update",
+                mark_post_update_reload=True,
+                build_sha=str(pre_info.get("short_sha") or ""),
+            )
         except Exception:
             pass
         res = self.check_for_updates(config, check_remote=True, repo_dir=repo_dir)
@@ -859,7 +874,17 @@ class ModuleAndUpdateManager:
                         step_note=f"Updated from GitHub to {info['display_version']}",
                         config=config,
                     )
-                    return True, f"Updated from GitHub to {info['display_version']}! Restart AstraCradle to load changes."
+                    ok_rel, _, scan_rep = self.settings_profile.scan_and_reload_after_update(
+                        config,
+                        force=True,
+                        keep_startup_reload_marker=True,
+                    )
+                    rel_note = (
+                        f"User settings scanned ({scan_rep.summary()}) & auto-reloaded."
+                        if ok_rel
+                        else f"Settings reload blocked by pre-load scan ({'; '.join(scan_rep.errors[:2])}); kept safe active settings."
+                    )
+                    return True, f"Updated from GitHub to {info['display_version']}! {rel_note} Restart AstraCradle to load changes."
                 pull_err = (pull.stderr or pull.stdout or "git pull failed").strip()
                 self.journal.log_event(
                     "Updater",
@@ -1105,6 +1130,16 @@ class ModuleAndUpdateManager:
                 step_note=f"Installed update bundle {bundle.name} -> {ver_lbl}",
                 config=config,
             )
+            ok_rel, _, scan_rep = self.settings_profile.scan_and_reload_after_update(
+                config,
+                force=True,
+                keep_startup_reload_marker=True,
+            )
+            rel_note = (
+                f"User settings scanned ({scan_rep.summary()}) & auto-reloaded."
+                if ok_rel
+                else f"Settings reload blocked ({'; '.join(scan_rep.errors[:2])})."
+            )
             self.journal.log_event(
                 component="Updater",
                 action="install_update_bundle",
@@ -1113,7 +1148,7 @@ class ModuleAndUpdateManager:
                 outcome="ok",
                 details=f"channel={config.update_channel}",
             )
-            return True, f"Updated to AstraCradle {ver_lbl} (SHA-256 {sha256[:12]}...). Restart AstraCradle to load the new version."
+            return True, f"Updated to AstraCradle {ver_lbl} (SHA-256 {sha256[:12]}...). {rel_note} Restart AstraCradle to load the new version."
         except Exception as exc:
             self.journal.log_event(
                 component="Updater",
