@@ -462,6 +462,9 @@ class AppConfig:
     dual_link_hold_two_channels: bool = True
     dual_link_defer_switch_during_game: bool = True
     dual_link_max_latency_spike_ms: float = 120.0
+    stream_opt_profile: str = "auto"
+    stream_opt_mtu_safe_tailscale: bool = True
+    stream_opt_udp_buffers: bool = True
     wifi_mesh_uplink: str = ""
     wifi_mesh_ssid: str = "AstraMesh-Array"
     wifi_mesh_band: str = "5 GHz"

@@ -264,6 +264,11 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         except ImportError as _imp_err:
             DualLinkOptimizer = None  # type: ignore[assignment]
             _MISSING_BUILD_MODULES["dual_link_optimizer"] = str(_imp_err)
+        try:
+            from ..core.sunshine_moonlight_optimizer import SunshineMoonlightOptimizer
+        except ImportError as _imp_err:
+            SunshineMoonlightOptimizer = None  # type: ignore[assignment]
+            _MISSING_BUILD_MODULES["sunshine_moonlight_optimizer"] = str(_imp_err)
         from ..core.process_lookup import ProcessIntelligenceLookup
         from ..core.single_instance import SingleInstanceManager
         try:
@@ -354,6 +359,12 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             else None
         )
         self._latest_dual_link_plan = None
+        self.stream_opt = (
+            SunshineMoonlightOptimizer(self.cfg_mgr, self.journal)
+            if SunshineMoonlightOptimizer
+            else None
+        )
+        self._latest_stream_audit = None
         self.rf_scanner = BandwidthAndRfScanner(self.journal) if BandwidthAndRfScanner else None
         self.catalog_scanner = SystemCatalogAndHealer(self.cfg_mgr, self.rollback_mgr, self.journal)
         self._latest_lan_devices: list = []
@@ -5361,6 +5372,54 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
     def _on_send_wol(self, mac: str) -> None:
         ok, msg = SunshineMoonlightBridge.send_wake_on_lan(mac)
         self.show_toast(msg, color=self.palette.accent_jade if ok else self.palette.accent_coral)
+
+    def _on_audit_stream_paths(self) -> None:
+        if self.stream_opt is None:
+            self.show_toast("Sunshine/Moonlight Optimizer module not available in this build.")
+            return
+        audit = self.stream_opt.audit_connections(self.config_obj, probe_endpoints=True)
+        self._latest_stream_audit = audit
+        self.show_toast(audit.summary)
+        self._render_remote_beam_page()
+
+    def _on_apply_stream_opt(self, profile: str) -> None:
+        if self.stream_opt is None:
+            self.show_toast("Sunshine/Moonlight Optimizer module not available in this build.")
+            return
+        ok, msg, audit = self.stream_opt.apply_optimizations(
+            self.config_obj,
+            profile=profile,
+            dry_run=bool(self.dry_run_var.get()),
+        )
+        self._latest_stream_audit = audit
+        self.show_toast(msg, color=self.palette.accent_jade if ok else self.palette.accent_coral)
+        self._render_remote_beam_page()
+
+    def _on_restore_stream_opt(self) -> None:
+        if self.stream_opt is None:
+            return
+        ok, msg = self.stream_opt.restore_backup()
+        self.show_toast(msg, color=self.palette.accent_jade if ok else self.palette.accent_brass)
+        self._render_remote_beam_page()
+
+    def _on_toggle_stream_opt_flag(self, attr: str, value: bool) -> None:
+        setattr(self.config_obj, attr, bool(value))
+        self.cfg_mgr.save(self.config_obj)
+        self._latest_stream_audit = None
+        self.show_toast(f"Saved {attr} = {bool(value)}")
+        self._render_remote_beam_page()
+
+    def _on_copy_stream_kernel_cmds(self) -> None:
+        if self.stream_opt is None:
+            return
+        audit = self._latest_stream_audit or self.stream_opt.audit_connections(self.config_obj, probe_endpoints=False)
+        is_fish = str(getattr(self.config_obj, "hermes_preferred_shell", "")).lower() == "fish"
+        cmds = list(audit.kernel_tuning_fish if is_fish else audit.kernel_tuning_bash) + list(audit.firewall_commands)
+        if not cmds:
+            self.show_toast("No OS kernel/firewall tuning commands needed for this platform.")
+            return
+        self._copy_text("\n".join(cmds))
+        self.show_toast("Copied UDP buffer, CAKE/fq_codel SQM & Sunshine firewall commands!")
 
     def _on_pause_shield_5m(self) -> None:
         msg = self.adblock_shield.pause_temporarily(minutes=5)

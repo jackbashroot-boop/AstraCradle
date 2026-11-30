@@ -227,18 +227,21 @@ class DualLinkOptimizer:
     @staticmethod
     def build_shared_ip_bond_plan(primary_iface: str, secondary_iface: str) -> tuple[list[str], list[str], list[str]]:
         """Generates reversible Linux active-backup bond commands so Ethernet+Wi-Fi or 2x Wi-Fi share one IP."""
-        if not primary_iface or not secondary_iface:
+        safe_re = re.compile(r"^[A-Za-z0-9_.:@-]{1,32}$")
+        p_if = (primary_iface or "").strip()
+        s_if = (secondary_iface or "").strip()
+        if not (safe_re.match(p_if) and safe_re.match(s_if)) or p_if == s_if:
             return [], [], []
         bash_cmds = [
-            f"sudo nmcli con add type bond ifname astra-bond0 con-name astra-bond0 bond.options 'mode=active-backup,miimon=100,primary={primary_iface}'",
-            f"sudo nmcli con add type bond-slave ifname {primary_iface} master astra-bond0 con-name astra-bond-p1",
-            f"sudo nmcli con add type bond-slave ifname {secondary_iface} master astra-bond0 con-name astra-bond-p2",
+            f"sudo nmcli con add type bond ifname astra-bond0 con-name astra-bond0 bond.options 'mode=active-backup,miimon=100,primary={p_if}'",
+            f"sudo nmcli con add type bond-slave ifname {p_if} master astra-bond0 con-name astra-bond-p1",
+            f"sudo nmcli con add type bond-slave ifname {s_if} master astra-bond0 con-name astra-bond-p2",
             "sudo nmcli con up astra-bond-p1 && sudo nmcli con up astra-bond-p2 && sudo nmcli con up astra-bond0",
         ]
         fish_cmds = [
-            f"sudo nmcli con add type bond ifname astra-bond0 con-name astra-bond0 bond.options 'mode=active-backup,miimon=100,primary={primary_iface}'",
-            f"sudo nmcli con add type bond-slave ifname {primary_iface} master astra-bond0 con-name astra-bond-p1",
-            f"sudo nmcli con add type bond-slave ifname {secondary_iface} master astra-bond0 con-name astra-bond-p2",
+            f"sudo nmcli con add type bond ifname astra-bond0 con-name astra-bond0 bond.options 'mode=active-backup,miimon=100,primary={p_if}'",
+            f"sudo nmcli con add type bond-slave ifname {p_if} master astra-bond0 con-name astra-bond-p1",
+            f"sudo nmcli con add type bond-slave ifname {s_if} master astra-bond0 con-name astra-bond-p2",
             "sudo nmcli con up astra-bond-p1; and sudo nmcli con up astra-bond-p2; and sudo nmcli con up astra-bond0",
         ]
         teardown = [

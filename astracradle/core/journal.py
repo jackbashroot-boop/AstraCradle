@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import asdict
 import hashlib
 import json
+import threading
 import uuid
 
 from .config import ConfigManager
@@ -17,6 +18,7 @@ class ForensicJournal:
 
     def __init__(self, cfg_mgr: ConfigManager) -> None:
         self.cfg_mgr = cfg_mgr
+        self._lock = threading.RLock()
         self._cached_last_hash: str | None = None
         self._cached_file_size: int = -1
 
@@ -94,33 +96,34 @@ class ForensicJournal:
         outcome: str = "ok",
         details: str = "",
     ) -> ForensicEntry:
-        self.cfg_mgr.ensure_directories()
-        prev_hash = self._last_hash()
-        entry = ForensicEntry(
-            entry_id=f"fj-{uuid.uuid4().hex[:8]}",
-            timestamp=utc_now_iso(),
-            component=component,
-            action=action,
-            how=how,
-            why=why,
-            outcome=outcome,
-            details=details,
-            prev_hash=prev_hash,
-            entry_hash="",
-        )
-        d = asdict(entry)
-        entry.entry_hash = self._compute_hash(d)
-        d["entry_hash"] = entry.entry_hash
+        with self._lock:
+            self.cfg_mgr.ensure_directories()
+            prev_hash = self._last_hash()
+            entry = ForensicEntry(
+                entry_id=f"fj-{uuid.uuid4().hex[:8]}",
+                timestamp=utc_now_iso(),
+                component=component,
+                action=action,
+                how=how,
+                why=why,
+                outcome=outcome,
+                details=details,
+                prev_hash=prev_hash,
+                entry_hash="",
+            )
+            d = asdict(entry)
+            entry.entry_hash = self._compute_hash(d)
+            d["entry_hash"] = entry.entry_hash
 
-        line_bytes = (json.dumps(d) + "\n").encode("utf-8")
-        with self.cfg_mgr.forensic_log_path.open("ab") as fh:
-            fh.write(line_bytes)
-            try:
-                self._cached_file_size = fh.tell()
-            except OSError:
-                self._cached_file_size = -1
-        self._cached_last_hash = entry.entry_hash
-        return entry
+            line_bytes = (json.dumps(d) + "\n").encode("utf-8")
+            with self.cfg_mgr.forensic_log_path.open("ab") as fh:
+                fh.write(line_bytes)
+                try:
+                    self._cached_file_size = fh.tell()
+                except OSError:
+                    self._cached_file_size = -1
+            self._cached_last_hash = entry.entry_hash
+            return entry
 
     def read_entries(self, limit: int = 200, newest_first: bool = True) -> list[ForensicEntry]:
         path = self.cfg_mgr.forensic_log_path

@@ -852,6 +852,22 @@ def _cached_base_tool_schemas() -> tuple[dict[str, Any], ...]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "astra_stream_optimize",
+                "description": "Audit or optimize Sunshine & Moonlight connections (both Direct LAN/Tailscale without Astra and Astra-assisted paths, MTU 1024 anti-fragmentation, DERP relay detection, UDP buffers, encoder, and port 47990 conflict resolution).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["audit", "apply", "restore"]},
+                        "profile": {"type": "string", "enum": ["auto", "lan_120fps", "tailscale_direct", "low_latency", "mobile_battery"]},
+                        "dry_run": {"type": "boolean", "description": "Preview Sunshine/Moonlight config edits without writing"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
     )
 
 

@@ -546,6 +546,10 @@ def render_remote_beam_page(app: AstraCradleApp) -> None:
         command=lambda: app._on_send_wol(mac_var.get()),
     ).pack(side="left")
 
+    from .stream_opt_section import render_stream_optimizer_section
+
+    render_stream_optimizer_section(app, app.remote_beam_scroll)
+
     # 6. AstraBeam Live Web Cockpit (/cockpit) Telemetry Dashboard Link
     cockpit_card = ctk.CTkFrame(
         app.remote_beam_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12

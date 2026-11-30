@@ -149,6 +149,19 @@ def run_cli(args: argparse.Namespace) -> int:
             print(f"  * {note}")
         return 0
 
+    if args.stream_optimize:
+        from .core.sunshine_moonlight_optimizer import SunshineMoonlightOptimizer
+
+        opt = SunshineMoonlightOptimizer(cfg_mgr, journal)
+        audit = opt.audit_connections(cfg, probe_endpoints=True)
+        print(audit.summary)
+        for ep in audit.endpoints:
+            tag = "ASTRA" if ep.via_astra else "DIRECT"
+            print(f"  [{tag}] {ep.address}:{ep.port} ({ep.transport}) ready={ep.reachable} bitrate={ep.recommended_bitrate_mbps}Mbps pkt={ep.recommended_packet_size}B")
+        for rec in audit.recommendations:
+            print(f"  * {rec}")
+        return 0
+
     if args.deps_status:
         from .core.dependency_library import DependencyLibraryManager
 
@@ -199,7 +212,7 @@ def run_cli(args: argparse.Namespace) -> int:
             print(f"  Safety Note : {res.safe_note}")
         return 0
 
-    if args.hermes_status or args.hermes_setup or args.hermes_ask:
+    if args.hermes_status or args.hermes_setup or args.hermes_ask is not None:
         from .core.hermes_agent import HermesAgentManager, recommend_hermes_models
 
         hm = HermesAgentManager(cfg_mgr, journal)
@@ -234,7 +247,10 @@ def run_cli(args: argparse.Namespace) -> int:
             print(f"Hermes Setup: {'OK' if ok_h else 'WARN'} | {st_h.summary}\n{msg_h}")
             return 0 if ok_h else 1
 
-        if args.hermes_ask:
+        if args.hermes_ask is not None:
+            if not str(args.hermes_ask).strip():
+                print("Hermes Error: --hermes-ask requires a non-empty prompt.")
+                return 1
             hm.auto_integrate_downloaded_gpu_model(cfg, start_runtime=True)
             res = hm.run_prompt(args.hermes_ask, cfg)
             if res.ok:
@@ -1152,6 +1168,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wifi-install-cachyos", action="store_true", help="Install CachyOS Fish shell functions, systemd user timer & NM on-connect hook.")
     parser.add_argument("--wifi-restore", action="store_true", help="Restore NetworkManager Wi-Fi band/BSSID/power-save defaults.")
     parser.add_argument("--dual-link", action="store_true", help="Inspect/plan Dual-Link Hold (Ethernet primary + Wi-Fi standby or dual Wi-Fi channels / Wi-Fi 7 MLO).")
+    parser.add_argument("--stream-optimize", action="store_true", help="Audit Direct & Astra-Assisted Sunshine/Moonlight paths, Tailscale DERP relays, MTU & UDP buffers.")
     parser.add_argument("--scan-rf-waves", action="store_true", help="Scan live RX/TX bandwidth & 2.4/5/6 GHz + Bluetooth radio waves.")
     parser.add_argument("--scan-catalog", action="store_true", help="Scan all mounted drives & programs into SQLite catalog and check Known-Issues DB.")
     parser.add_argument("--passive-check", action="store_true", help="Run low-CPU passive incremental file check & detect newly installed programs.")
@@ -1272,7 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.scan_catalog
         or args.hermes_status
         or args.hermes_setup
-        or args.hermes_ask
+        or args.hermes_ask is not None
         or args.passive_check
         or args.conflicts
         or args.export_crash_log
@@ -1298,6 +1315,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.commands_list
         or args.failover_status
         or args.dual_link
+        or args.stream_optimize
         or args.failover_tick
         or args.failover_watch
         or args.deps_status

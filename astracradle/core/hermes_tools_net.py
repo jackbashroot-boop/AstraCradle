@@ -57,18 +57,74 @@ def handle_network_tool(
             "best_6_channel": res.best_6_channel,
         }
 
+    if name == "astra_stream_optimize":
+        act = str(args.get("action") or "audit").strip().lower()
+        from .sunshine_moonlight_optimizer import SunshineMoonlightOptimizer
+
+        opt = SunshineMoonlightOptimizer(mgr.cfg_mgr, mgr.journal)
+        if act == "restore":
+            if perm == "read_only":
+                return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1)."}
+            ok, msg = opt.restore_backup()
+            return {"ok": ok, "message": msg}
+        if act == "apply":
+            if perm == "read_only":
+                return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1). Use action='audit' instead."}
+            prof = str(args.get("profile") or getattr(config, "stream_opt_profile", "auto"))
+            dry = bool(args.get("dry_run", True))
+            ok, msg, audit = opt.apply_optimizations(config, profile=prof, dry_run=dry)
+            return {
+                "ok": ok,
+                "message": msg,
+                "profile": audit.profile,
+                "encoder": audit.encoder,
+                "derp_relayed_peers": audit.derp_relayed_peers,
+                "recommendations": audit.recommendations,
+            }
+        audit = opt.audit_connections(config, probe_endpoints=True)
+        return {
+            "ok": audit.ok,
+            "summary": audit.summary,
+            "profile": audit.profile,
+            "encoder": audit.encoder,
+            "astrabeam_port_conflict": audit.astrabeam_port_conflict,
+            "tailscale_running": audit.tailscale_running,
+            "derp_relayed_peers": audit.derp_relayed_peers,
+            "direct_peers": audit.direct_peers,
+            "dual_link_mode": audit.dual_link_mode,
+            "endpoints": [
+                {
+                    "mode": e.mode,
+                    "via_astra": e.via_astra,
+                    "address": e.address,
+                    "port": e.port,
+                    "reachable": e.reachable,
+                    "rtt_ms": e.rtt_ms,
+                    "transport": e.transport,
+                    "recommended_bitrate_mbps": e.recommended_bitrate_mbps,
+                    "recommended_packet_size": e.recommended_packet_size,
+                }
+                for e in audit.endpoints
+            ],
+            "recommendations": audit.recommendations,
+            "kernel_tuning_bash": audit.kernel_tuning_bash,
+            "kernel_tuning_fish": audit.kernel_tuning_fish,
+            "firewall_commands": audit.firewall_commands,
+        }
+
     if name == "astra_dual_link":
         act = str(args.get("action") or "plan").strip().lower()
         from .dual_link_optimizer import DualLinkOptimizer
 
-        if "prefer_ethernet" in args:
-            config.dual_link_prefer_ethernet = bool(args["prefer_ethernet"])
-        if "defer_during_game" in args:
-            config.dual_link_defer_switch_during_game = bool(args["defer_during_game"])
+        if act == "switch" and perm == "read_only":
+            return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1). Use action='plan' instead."}
+        if perm != "read_only":
+            if "prefer_ethernet" in args and isinstance(args["prefer_ethernet"], bool):
+                config.dual_link_prefer_ethernet = args["prefer_ethernet"]
+            if "defer_during_game" in args and isinstance(args["defer_during_game"], bool):
+                config.dual_link_defer_switch_during_game = args["defer_during_game"]
         dl = DualLinkOptimizer(mgr.cfg_mgr, mgr.journal, wifi_optimizer=mgr.wifi_optimizer)
         if act == "switch":
-            if perm == "read_only":
-                return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1). Use action='plan' instead."}
             dry = bool(args.get("dry_run", True))
             plan = dl.switch_make_before_break(config, dry_run=dry)
         else:
