@@ -17,6 +17,8 @@ class ForensicJournal:
 
     def __init__(self, cfg_mgr: ConfigManager) -> None:
         self.cfg_mgr = cfg_mgr
+        self._cached_last_hash: str | None = None
+        self._cached_file_size: int = -1
 
     @staticmethod
     def _compute_hash(entry_dict: dict) -> str:
@@ -36,9 +38,52 @@ class ForensicJournal:
         ).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()[:24]
 
-    def _last_hash(self) -> str:
+    def _tail_last_hash(self) -> str:
+        path = self.cfg_mgr.forensic_log_path
+        try:
+            st_size = path.stat().st_size
+        except OSError:
+            self._cached_last_hash = "GENESIS"
+            self._cached_file_size = -1
+            return "GENESIS"
+
+        if self._cached_last_hash is not None and st_size == self._cached_file_size:
+            return self._cached_last_hash
+
+        if st_size == 0:
+            self._cached_last_hash = "GENESIS"
+            self._cached_file_size = 0
+            return "GENESIS"
+
+        try:
+            read_sz = min(st_size, 8192)
+            with path.open("rb") as fh:
+                fh.seek(st_size - read_sz)
+                chunk = fh.read(read_sz).decode("utf-8", errors="ignore")
+            for raw_ln in reversed(chunk.splitlines()):
+                ln = raw_ln.strip()
+                if not ln:
+                    continue
+                try:
+                    raw = json.loads(ln)
+                    if isinstance(raw, dict) and "entry_hash" in raw:
+                        h = str(raw["entry_hash"] or "GENESIS")
+                        self._cached_last_hash = h
+                        self._cached_file_size = st_size
+                        return h
+                except Exception:
+                    continue
+        except OSError:
+            pass
+
         entries = self.read_entries(limit=1, newest_first=True)
-        return entries[0].entry_hash if entries else "GENESIS"
+        h = entries[0].entry_hash if entries else "GENESIS"
+        self._cached_last_hash = h
+        self._cached_file_size = st_size
+        return h
+
+    def _last_hash(self) -> str:
+        return self._tail_last_hash()
 
     def log_event(
         self,
@@ -67,8 +112,14 @@ class ForensicJournal:
         entry.entry_hash = self._compute_hash(d)
         d["entry_hash"] = entry.entry_hash
 
-        with self.cfg_mgr.forensic_log_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(d) + "\n")
+        line_bytes = (json.dumps(d) + "\n").encode("utf-8")
+        with self.cfg_mgr.forensic_log_path.open("ab") as fh:
+            fh.write(line_bytes)
+            try:
+                self._cached_file_size = fh.tell()
+            except OSError:
+                self._cached_file_size = -1
+        self._cached_last_hash = entry.entry_hash
         return entry
 
     def read_entries(self, limit: int = 200, newest_first: bool = True) -> list[ForensicEntry]:
@@ -76,24 +127,26 @@ class ForensicJournal:
         if not path.exists():
             return []
         valid = {f.name for f in ForensicEntry.__dataclass_fields__.values()}
+        req = {"entry_id", "timestamp", "component", "action", "how", "why", "outcome"}
         entries: list[ForensicEntry] = []
         try:
             lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-            for line in lines:
+            seq = reversed(lines) if newest_first else lines
+            for line in seq:
                 line = line.strip()
                 if not line:
                     continue
                 try:
                     raw = json.loads(line)
-                    if isinstance(raw, dict) and {"entry_id", "timestamp", "component", "action", "how", "why", "outcome"}.issubset(raw.keys()):
+                    if isinstance(raw, dict) and req.issubset(raw.keys()):
                         entries.append(ForensicEntry(**{k: v for k, v in raw.items() if k in valid}))
+                        if len(entries) >= limit:
+                            break
                 except Exception:
                     continue
         except OSError:
             return []
-        if newest_first:
-            entries.reverse()
-        return entries[:limit]
+        return entries
 
     def verify_and_audit(self) -> list[SelfAuditFinding]:
         """Reads AstraCradle's own forensic journal, validates integrity, and flags errors/flaws."""

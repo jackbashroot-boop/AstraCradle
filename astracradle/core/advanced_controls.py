@@ -99,7 +99,7 @@ class FullscreenFocusDetector:
                             is_fs = "_NET_WM_STATE_FULLSCREEN" in txt
                             title = "X11 Active Window"
                             for ln in txt.splitlines():
-                                if ln.startswith("_NET_WM_NAME") or ln.startswith("WM_NAME("):
+                                if ln.startswith(("_NET_WM_NAME", "WM_NAME(")):
                                     if "=" in ln:
                                         title = ln.split("=", 1)[1].strip().strip('"')
                                         break
@@ -435,7 +435,7 @@ class GpuPowerAndFanController:
             hwmon = Path("/sys/class/hwmon")
             if hwmon.exists():
                 gpu_drivers = ("amdgpu", "radeon", "nouveau", "xe", "i915")
-                devs = list(sorted(hwmon.glob("hwmon*")))
+                devs = sorted(hwmon.glob("hwmon*"))
 
                 def _hw_rank(d: Path) -> tuple[int, str]:
                     try:

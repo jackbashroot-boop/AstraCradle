@@ -110,7 +110,7 @@ class SingleInstanceManager:
         for idx, tok in enumerate(parts):
             if tok == "-m" and idx + 1 < len(parts) and parts[idx + 1] in ("astracradle", "astracradle.__main__"):
                 return True
-            if tok.endswith("astracradle/__main__.py") or tok.endswith("astracradle\\__main__.py"):
+            if tok.endswith(("astracradle/__main__.py", "astracradle\\__main__.py")):
                 return True
         return False
 

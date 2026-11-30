@@ -602,7 +602,7 @@ class AstraShieldManager:
                 continue
             if ln.startswith("||"):
                 ln = ln[2:].split("^", 1)[0].split("$", 1)[0].strip()
-            elif ln.startswith("0.0.0.0 ") or ln.startswith("127.0.0.1 ") or "\t" in ln or " " in ln:
+            elif ln.startswith(("0.0.0.0 ", "127.0.0.1 ")) or "\t" in ln or " " in ln:
                 parts = ln.split()
                 if len(parts) >= 2 and parts[0] in ("0.0.0.0", "127.0.0.1", "::", "::1"):
                     ln = parts[1].strip()

@@ -177,7 +177,7 @@ class TelemetryCollector:
         try:
             temps = psutil.sensors_temperatures()  # type: ignore[attr-defined]
             if temps:
-                for _, entries in temps.items():
+                for entries in temps.values():
                     if entries:
                         temp_c = round(entries[0].current, 1)
                         break

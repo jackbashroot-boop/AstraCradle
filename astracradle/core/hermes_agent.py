@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import html as _html
 from dataclasses import dataclass, field
+from functools import lru_cache
+import html as _html
 import importlib.util
 import json
 import os
@@ -50,6 +51,19 @@ from .hermes_catalog import (
 )
 
 _PROVIDER_CATALOG_REEXPORT = (FREE_CLOUD_PROVIDERS, CUSTOM_API_PROVIDERS, HERMES_PERSONAS)
+
+@lru_cache(maxsize=256)
+def _compiled_single_terms_re(terms: tuple[str, ...]) -> re.Pattern[str] | None:
+    if not terms:
+        return None
+    joined = "|".join(re.escape(t) for t in terms)
+    return re.compile(rf"\b(?:{joined})\b")
+
+
+@lru_cache(maxsize=512)
+def _compiled_word_re(term: str) -> re.Pattern[str]:
+    return re.compile(rf"\b{re.escape(term)}\b")
+
 
 @dataclass
 class HermesHardwareRecommendation:
@@ -328,17 +342,18 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
     @staticmethod
     def _has_keywords(low_text: str, *terms: str) -> bool:
         """Whole-word matcher for single tokens (prevents 'clean' matching 'cleaner') and phrase matcher for multi-word terms."""
-        for term in terms:
-            t = (term or "").strip().lower()
+        single_words: list[str] = []
+        for raw_term in terms:
+            t = (raw_term or "").strip().lower()
             if not t:
                 continue
             if " " in t or "_" in t or "-" in t or "/" in t:
                 if t in low_text:
                     return True
             else:
-                if re.search(rf"\b{re.escape(t)}\b", low_text):
-                    return True
-        return False
+                single_words.append(t)
+        pat = _compiled_single_terms_re(tuple(single_words))
+        return bool(pat is not None and pat.search(low_text))
 
     def match_sop_templates(self, query: str, limit: int = 3) -> list[dict[str, Any]]:
         """Instant whole-word keyword + FTS5 scoring across built-in and learned Standard Operating Book templates."""
@@ -354,7 +369,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                 if " " in kw or "_" in kw or kw.startswith("#"):
                     if kw in low:
                         score += 3.0
-                elif kw in tokens or re.search(rf"\b{re.escape(kw)}\b", low):
+                elif kw in tokens or _compiled_word_re(kw).search(low):
                     score += 2.0
             title_words = set(re.findall(r"[a-z0-9_]+", str(sop.get("title") or "").lower()))
             score += 1.0 * len(tokens & title_words)
@@ -764,9 +779,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         # 3. Internal-first + Web Search Cross-Check for anomalies & custom OS features
         web_findings: list[dict[str, Any]] = []
         internal_findings: list[dict[str, Any]] = []
-        queries: list[str] = []
-        for anom in anomalies[:2]:
-            queries.append(anom)
+        queries: list[str] = list(anomalies[:2])
         if not queries and custom_features:
             queries.append(f"{os_prof['distro']} {' '.join(custom_features[:3])} optimization troubleshooting")
         elif custom_features:
@@ -2787,7 +2800,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                 if not bool(getattr(config, "hermes_allow_web_search", True)):
                     return {"ok": False, "blocked": True, "error": "Web Search/Fetch is disabled in Hermes AI settings."}
                 url = str(args.get("url", "")).strip()
-                if not (url.startswith("https://") or url.startswith("http://")):
+                if not (url.startswith(("https://", "http://"))):
                     return {"ok": False, "error": "URL must start with http:// or https://"}
                 req = urllib.request.Request(
                     url,
@@ -2831,7 +2844,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                     return {"ok": False, "blocked": True, "error": "Web Fetch is disabled in Hermes AI settings."}
                 url = str(args.get("url", "")).strip()
                 slug = str(args.get("slug", "web-skill")).strip()
-                if not (url.startswith("https://") or url.startswith("http://")):
+                if not (url.startswith(("https://", "http://"))):
                     return {"ok": False, "error": "URL must start with http:// or https://"}
                 req = urllib.request.Request(url, headers={"User-Agent": f"AstraCradle-Hermes/{__version__}"})
                 with urllib.request.urlopen(req, timeout=12) as resp:

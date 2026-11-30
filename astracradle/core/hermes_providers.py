@@ -139,7 +139,7 @@ def resolve_provider_spec(config: AppConfig, rec: dict[str, Any]) -> dict[str, A
     if mode == "local_gpu" or prov == "ollama":
         model = str(getattr(config, "hermes_model", "") or "").strip() or rec["recommended_local_model"]
         base_url = str(getattr(config, "hermes_base_url", "") or "").strip() or "http://127.0.0.1:11434/v1"
-        if local_only and not (base_url.startswith("http://127.0.0.1") or base_url.startswith("http://localhost")):
+        if local_only and not (base_url.startswith(("http://127.0.0.1", "http://localhost"))):
             base_url = "http://127.0.0.1:11434/v1"
         return {
             "mode": "local_gpu",
@@ -219,11 +219,7 @@ def model_tag_matches(candidate: str, existing: list[str]) -> str | None:
             if low.startswith(prefix):
                 low = low[len(prefix):]
         if (
-            low == want
-            or low == f"{want}:latest"
-            or (":" not in want and low.split(":", 1)[0] == want)
-            or low.startswith(want + "-")
-            or low.startswith(want + ":")
+            low == want or low == f"{want}:latest" or ":" not in want and low.split(":", 1)[0] == want or low.startswith((want + "-", want + ":"))
         ):
             return cur
     return None

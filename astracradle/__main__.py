@@ -8,23 +8,24 @@ import sys
 from typing import Any
 
 from . import __app_name__, __tagline__, __version__
-from .core.config import ConfigManager, SITUATION_PROFILES
-from .core.crash_analyzer import CrashAnalyzer
-from .core.diagnostics import DiagnosticsEngine
-from .core.executor import GuardedExecutor
-from .core.hardware_library import HardwareLibraryManager
-from .core.journal import ForensicJournal
-from .core.lifecycle import LifecycleManager
-from .core.os_adapters import get_os_adapter
-from .core.pipelines import PipelineEngine
-from .core.playbook import PlaybookBuilder
-from .core.rollback import RollbackManager
-from .core.scripts_engine import ScriptsEngine
-from .core.self_heal import SelfHealEngine
-from .core.telemetry import TelemetryCollector
 
 
 def run_cli(args: argparse.Namespace) -> int:
+    from .core.config import ConfigManager, SITUATION_PROFILES
+    from .core.crash_analyzer import CrashAnalyzer
+    from .core.diagnostics import DiagnosticsEngine
+    from .core.executor import GuardedExecutor
+    from .core.hardware_library import HardwareLibraryManager
+    from .core.journal import ForensicJournal
+    from .core.lifecycle import LifecycleManager
+    from .core.os_adapters import get_os_adapter
+    from .core.pipelines import PipelineEngine
+    from .core.playbook import PlaybookBuilder
+    from .core.rollback import RollbackManager
+    from .core.scripts_engine import ScriptsEngine
+    from .core.self_heal import SelfHealEngine
+    from .core.telemetry import TelemetryCollector
+
     cfg_mgr = ConfigManager(base_dir=args.config_dir)
     cfg = cfg_mgr.load()
     if args.profile and args.profile in SITUATION_PROFILES:
@@ -132,6 +133,20 @@ def run_cli(args: argparse.Namespace) -> int:
             f"Primary: {snap.primary_iface} -> Backup: {snap.backup_iface} | "
             f"Ping Interval: {cfg.failover_ping_interval_sec}s | Recovery Window: {cfg.failover_recovery_stable_sec}s"
         )
+        return 0
+
+    if args.dual_link:
+        from .core.dual_link_optimizer import DualLinkOptimizer
+
+        dl = DualLinkOptimizer(cfg_mgr, journal)
+        plan = dl.plan_dual_link(cfg, probe_latency=True)
+        print(f"Dual-Link [{plan.mode}] | Two-Link Hold: {plan.can_hold_two_channels} | Gameplay Lock: {plan.gameplay_protected} ({plan.gameplay_reason})")
+        if plan.primary:
+            print(f"  Primary  : {plan.primary.iface} ({plan.primary.kind}) band={plan.primary.band} ch={plan.primary.channel} rtt={plan.primary.rtt_ms:.1f}ms")
+        if plan.secondary:
+            print(f"  Secondary: {plan.secondary.iface} ({plan.secondary.kind}) band={plan.secondary.band} ch={plan.secondary.channel} rtt={plan.secondary.rtt_ms:.1f}ms")
+        for note in plan.notes:
+            print(f"  * {note}")
         return 0
 
     if args.deps_status:
@@ -1136,6 +1151,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wifi-watch", action="store_true", help="Run periodic Wi-Fi traffic congestion watchdog loop.")
     parser.add_argument("--wifi-install-cachyos", action="store_true", help="Install CachyOS Fish shell functions, systemd user timer & NM on-connect hook.")
     parser.add_argument("--wifi-restore", action="store_true", help="Restore NetworkManager Wi-Fi band/BSSID/power-save defaults.")
+    parser.add_argument("--dual-link", action="store_true", help="Inspect/plan Dual-Link Hold (Ethernet primary + Wi-Fi standby or dual Wi-Fi channels / Wi-Fi 7 MLO).")
     parser.add_argument("--scan-rf-waves", action="store_true", help="Scan live RX/TX bandwidth & 2.4/5/6 GHz + Bluetooth radio waves.")
     parser.add_argument("--scan-catalog", action="store_true", help="Scan all mounted drives & programs into SQLite catalog and check Known-Issues DB.")
     parser.add_argument("--passive-check", action="store_true", help="Run low-CPU passive incremental file check & detect newly installed programs.")
@@ -1281,6 +1297,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.tailscale_status
         or args.commands_list
         or args.failover_status
+        or args.dual_link
         or args.failover_tick
         or args.failover_watch
         or args.deps_status
@@ -1300,6 +1317,10 @@ def main(argv: list[str] | None = None) -> int:
         or args.quit
     ):
         return run_cli(args)
+
+    from .core.config import ConfigManager
+    from .core.crash_analyzer import CrashAnalyzer
+    from .core.journal import ForensicJournal
 
     cfg_mgr = ConfigManager(base_dir=args.config_dir)
     journal = ForensicJournal(cfg_mgr)

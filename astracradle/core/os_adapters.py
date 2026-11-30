@@ -260,7 +260,7 @@ class LinuxAdapter(BaseOSAdapter):
                         name = line.split("=", 1)[1].strip()
                     elif line.startswith("Exec="):
                         cmd = line.split("=", 1)[1].strip()
-                    elif line.startswith("Hidden=true") or line.startswith("X-GNOME-Autostart-enabled=false"):
+                    elif line.startswith(("Hidden=true", "X-GNOME-Autostart-enabled=false")):
                         hidden = True
                 items.append(
                     StartupItem(

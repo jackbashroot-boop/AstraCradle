@@ -7,6 +7,7 @@ from typing import Any
 
 import customtkinter as ctk
 
+from .dual_link_section import render_dual_link_section
 from .network_failover import render_failover_section
 from .wifi_mesh import render_wifi_mesh_section
 
@@ -294,5 +295,6 @@ def render_wifi_page(app: Any) -> None:
                 anchor="w",
             ).pack(side="left", padx=10, pady=4)
     ctk.CTkFrame(acard, height=6, fg_color="transparent").pack()
+    render_dual_link_section(app, app.wifi_scroll)
     render_failover_section(app, app.wifi_scroll)
     render_wifi_mesh_section(app, app.wifi_scroll)

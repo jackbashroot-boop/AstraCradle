@@ -172,7 +172,7 @@ class BandwidthAndRfScanner:
         samples: list[BandwidthInterfaceSample] = []
 
         for nic, cur in io_map.items():
-            if nic == "lo" or nic.startswith("docker") or nic.startswith("veth"):
+            if nic == "lo" or nic.startswith(("docker", "veth")):
                 continue
             st = st_map.get(nic)
             is_up = bool(st.isup) if st else True

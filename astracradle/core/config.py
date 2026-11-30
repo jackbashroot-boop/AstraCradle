@@ -457,6 +457,11 @@ class AppConfig:
     failover_recovery_stable_sec: float = 300.0
     failover_seamless_switch: bool = True
     failover_custom_profiles: list[dict[str, Any]] = field(default_factory=list)
+    dual_link_enabled: bool = False
+    dual_link_prefer_ethernet: bool = True
+    dual_link_hold_two_channels: bool = True
+    dual_link_defer_switch_during_game: bool = True
+    dual_link_max_latency_spike_ms: float = 120.0
     wifi_mesh_uplink: str = ""
     wifi_mesh_ssid: str = "AstraMesh-Array"
     wifi_mesh_band: str = "5 GHz"
@@ -707,9 +712,12 @@ class ConfigManager:
         self.scripts_path = self.state_dir / "scripts.json"
         self.crash_history_path = self.state_dir / "crash_history.json"
 
+        self._dirs_ensured = False
         self.ensure_directories()
 
     def ensure_directories(self) -> None:
+        if self._dirs_ensured and self.state_dir.exists() and self.logs_dir.exists():
+            return
         for d in (
             self.base_dir,
             self.state_dir,
@@ -722,6 +730,7 @@ class ConfigManager:
             self.updates_dir,
         ):
             d.mkdir(parents=True, exist_ok=True)
+        self._dirs_ensured = True
 
     @staticmethod
     def sha256_bytes(data: bytes) -> str:

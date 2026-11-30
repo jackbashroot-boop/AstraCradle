@@ -179,7 +179,7 @@ def _capture_clipboard_attachments(hm, tk_widget=None) -> tuple[list[str], str]:
                 continue
             if ln.startswith("file://"):
                 ln = urllib.parse.unquote(urllib.parse.urlparse(ln).path)
-            if ln.startswith("/") or ln.startswith("~/"):
+            if ln.startswith(("/", "~/")):
                 cand = Path(ln).expanduser()
                 if cand.exists() and cand.is_file():
                     found.append(str(cand))
@@ -617,7 +617,7 @@ def _build_quick_chips(
     """Renders all quick fixes & AI actions inside a compact single-row dropdown menu + Run button."""
     _ = cols
     placeholder = f"⚡ Quick Fixes & AI Actions ({len(_QUICK_ACTION_CHIPS)}) — pick one to run..."
-    by_label = {lbl: q for lbl, q in _QUICK_ACTION_CHIPS}
+    by_label = dict(_QUICK_ACTION_CHIPS)
     options = [placeholder, *[lbl for lbl, _ in _QUICK_ACTION_CHIPS]]
     quick_var = tk.StringVar(value=placeholder)
 

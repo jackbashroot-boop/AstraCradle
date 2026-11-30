@@ -125,7 +125,7 @@ class NetworkFailoverEngine:
         low = name.lower()
         if low.startswith(("lo", "docker", "br-", "veth", "virbr")):
             return "ignored"
-        if low.startswith("tailscale") or low.startswith("ts"):
+        if low.startswith(("tailscale", "ts")):
             return "tailscale"
         if low.startswith(("bnep", "pan")):
             return "bluetooth_pan"

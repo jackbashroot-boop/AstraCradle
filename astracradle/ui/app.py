@@ -259,6 +259,11 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             DeviceRegistryManager = MobileCompanionEngine = None  # type: ignore[assignment]
             _MISSING_BUILD_MODULES["mobile_continuity"] = str(_imp_err)
         from ..core.network_failover import NetworkFailoverEngine
+        try:
+            from ..core.dual_link_optimizer import DualLinkOptimizer
+        except ImportError as _imp_err:
+            DualLinkOptimizer = None  # type: ignore[assignment]
+            _MISSING_BUILD_MODULES["dual_link_optimizer"] = str(_imp_err)
         from ..core.process_lookup import ProcessIntelligenceLookup
         from ..core.single_instance import SingleInstanceManager
         try:
@@ -338,6 +343,17 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self.usb_guard = UsbAndPeripheralGuard(self.cfg_mgr, self.journal, elevation=self.elevation)
         self.lan_tv_shield = LanTvAdShield(self.journal)
         self.wifi_optimizer = WifiChannelOptimizer(self.journal) if WifiChannelOptimizer else None
+        self.dual_link_opt = (
+            DualLinkOptimizer(
+                self.cfg_mgr,
+                self.journal,
+                wifi_optimizer=self.wifi_optimizer,
+                failover_engine=self.network_failover,
+            )
+            if DualLinkOptimizer
+            else None
+        )
+        self._latest_dual_link_plan = None
         self.rf_scanner = BandwidthAndRfScanner(self.journal) if BandwidthAndRfScanner else None
         self.catalog_scanner = SystemCatalogAndHealer(self.cfg_mgr, self.rollback_mgr, self.journal)
         self._latest_lan_devices: list = []
@@ -4380,6 +4396,47 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
     def _on_toggle_wifi_5ghz(self, enable: bool) -> None:
         self.config_obj.wifi_prefer_5ghz = bool(enable)
         self.cfg_mgr.save(self.config_obj)
+
+    def _on_scan_dual_link(self) -> None:
+        if self.dual_link_opt is None:
+            self.show_toast("Dual-Link Optimizer module not available in this build.")
+            return
+        plan = self.dual_link_opt.plan_dual_link(self.config_obj, probe_latency=True)
+        self._latest_dual_link_plan = plan
+        self.show_toast(plan.summary)
+        self._render_wifi_page()
+
+    def _on_switch_dual_link(self) -> None:
+        if self.dual_link_opt is None:
+            self.show_toast("Dual-Link Optimizer module not available in this build.")
+            return
+        plan = self.dual_link_opt.switch_make_before_break(
+            self.config_obj,
+            dry_run=bool(self.dry_run_var.get()),
+            force=False,
+        )
+        self._latest_dual_link_plan = plan
+        self.cfg_mgr.save(self.config_obj)
+        self.show_toast(plan.notes[-1] if plan.notes else plan.summary)
+        self._render_wifi_page()
+
+    def _on_toggle_dual_link_pref(self, attr: str, value: bool) -> None:
+        setattr(self.config_obj, attr, bool(value))
+        self.cfg_mgr.save(self.config_obj)
+        self._latest_dual_link_plan = None
+        self.show_toast(f"Saved {attr} = {bool(value)}")
+        self._render_wifi_page()
+
+    def _on_copy_dual_link_bond(self) -> None:
+        if self.dual_link_opt is None:
+            return
+        plan = self._latest_dual_link_plan or self.dual_link_opt.plan_dual_link(self.config_obj)
+        cmds = plan.bond_commands_fish if str(getattr(self.config_obj, "hermes_preferred_shell", "")).lower() == "fish" else plan.bond_commands_bash
+        if not cmds:
+            self.show_toast("Need 2 active links (Ethernet + Wi-Fi or 2 Wi-Fi radios) to build a shared-IP bond.")
+            return
+        self._copy_text("\n".join(cmds))
+        self.show_toast("Copied shared-IP active-backup bond commands (single virtual IP, zero UDP game drop)!")
 
     def _on_save_failover_settings(
         self,

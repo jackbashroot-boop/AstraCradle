@@ -516,7 +516,7 @@ class ModuleAndUpdateManager:
             dl_url = ""
             for asset in data.get("assets", []) or []:
                 aname = str(asset.get("name") or "").lower()
-                if aname.endswith(".zip") or aname.endswith(".tar.gz"):
+                if aname.endswith((".zip", ".tar.gz")):
                     dl_url = str(asset.get("browser_download_url") or "")
                     break
             if not dl_url:

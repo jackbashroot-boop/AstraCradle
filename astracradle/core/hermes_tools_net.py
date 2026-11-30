@@ -57,6 +57,38 @@ def handle_network_tool(
             "best_6_channel": res.best_6_channel,
         }
 
+    if name == "astra_dual_link":
+        act = str(args.get("action") or "plan").strip().lower()
+        from .dual_link_optimizer import DualLinkOptimizer
+
+        if "prefer_ethernet" in args:
+            config.dual_link_prefer_ethernet = bool(args["prefer_ethernet"])
+        if "defer_during_game" in args:
+            config.dual_link_defer_switch_during_game = bool(args["defer_during_game"])
+        dl = DualLinkOptimizer(mgr.cfg_mgr, mgr.journal, wifi_optimizer=mgr.wifi_optimizer)
+        if act == "switch":
+            if perm == "read_only":
+                return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode (Level 1). Use action='plan' instead."}
+            dry = bool(args.get("dry_run", True))
+            plan = dl.switch_make_before_break(config, dry_run=dry)
+        else:
+            plan = dl.plan_dual_link(config, probe_latency=True)
+        return {
+            "ok": plan.ok,
+            "mode": plan.mode,
+            "can_hold_two_channels": plan.can_hold_two_channels,
+            "gameplay_protected": plan.gameplay_protected,
+            "gameplay_reason": plan.gameplay_reason,
+            "switched": plan.switched,
+            "deferred_until_idle": plan.deferred_until_idle,
+            "summary": plan.summary,
+            "primary": {"iface": plan.primary.iface, "kind": plan.primary.kind, "band": plan.primary.band, "channel": plan.primary.channel, "rtt_ms": plan.primary.rtt_ms} if plan.primary else None,
+            "secondary": {"iface": plan.secondary.iface, "kind": plan.secondary.kind, "band": plan.secondary.band, "channel": plan.secondary.channel, "rtt_ms": plan.secondary.rtt_ms} if plan.secondary else None,
+            "notes": plan.notes,
+            "bond_commands_bash": plan.bond_commands_bash,
+            "bond_commands_fish": plan.bond_commands_fish,
+        }
+
     if name == "astra_network_failover":
         act = str(args.get("action") or "status").strip().lower()
         from .network_failover import NetworkFailoverEngine

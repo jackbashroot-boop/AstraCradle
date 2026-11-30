@@ -636,7 +636,7 @@ class HermesLibraryMixin:
                     with urllib.request.urlopen(req_w, timeout=10) as rw:
                         wd = json.loads(rw.read().decode("utf-8", errors="ignore"))
                     pages_map = (wd.get("query") or {}).get("pages") or {}
-                    for _pid, pinfo in pages_map.items():
+                    for pinfo in pages_map.values():
                         ext = str((pinfo or {}).get("extract") or "").strip()
                         if len(ext) >= 120:
                             return ext[:40_000]

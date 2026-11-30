@@ -65,7 +65,7 @@ class BaselineDiffEngine:
         startup_items = [f"{e.category}:{e.name}" for e in auditor.scan_autoruns(adapter)]
         apps: list[str] = []
         if config.consent_installed_apps:
-            apps = [a for a in self._sample_installed_apps(adapter)[:120]]
+            apps = list(self._sample_installed_apps(adapter)[:120])
         vm = psutil.virtual_memory()
         try:
             du = psutil.disk_usage(str(Path.home()))

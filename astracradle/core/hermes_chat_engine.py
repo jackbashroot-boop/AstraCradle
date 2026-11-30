@@ -590,8 +590,8 @@ class HermesChatMixin:
             })
         if _kw(low, "audio", "pipewire", "pulseaudio", "display", "monitor", "usb", "bluetooth", "peripheral", "peripherals", "driver", "drivers", "headset", "headphone", "headphones", "earbuds", "speaker", "speakers", "mic", "microphone", "controller", "gamepad", "mouse", "keyboard", "stutter", "autosuspend", "battery", "below 20%", "integrate"):
             selected_names.add("astra_av_and_peripherals")
-        if _kw(low, "wifi", "wi-fi", "network", "lan", "subnet", "dns", "internet", "ping", "failover", "ethernet", "backup wifi", "wan", "remote", "phone", "iphone", "android", "watch", "tailscale", "adb", "astrabeam", "sunshine", "tv", "tvs", "samsung", "lg", "roku", "chromecast", "sinkhole", "astrashield", "adblock", "youtube", "tiktok", "steam", "dot", "doq", "doh", "aim", "devices", "device"):
-            selected_names.update({"astra_wifi_check", "astra_wifi_optimize", "astra_network_failover", "astra_lan_and_sinkhole", "astra_shield_client_policy", "astra_remote_tasks", "astra_services_and_storage"})
+        if _kw(low, "wifi", "wi-fi", "network", "lan", "subnet", "dns", "internet", "ping", "failover", "ethernet", "backup wifi", "dual link", "dual-link", "dual wifi", "two channels", "2 channels", "mlo", "make before break", "bond", "wan", "remote", "phone", "iphone", "android", "watch", "tailscale", "adb", "astrabeam", "sunshine", "tv", "tvs", "samsung", "lg", "roku", "chromecast", "sinkhole", "astrashield", "adblock", "youtube", "tiktok", "steam", "dot", "doq", "doh", "aim", "devices", "device"):
+            selected_names.update({"astra_wifi_check", "astra_wifi_optimize", "astra_dual_link", "astra_network_failover", "astra_lan_and_sinkhole", "astra_shield_client_policy", "astra_remote_tasks", "astra_services_and_storage"})
         if _kw(low, "crash", "crashes", "journal", "audit", "error", "errors", "warning", "warnings", "fail", "failed", "service", "services", "systemd", "port", "ports", "firewall", "disk", "disks", "smart", "ssd", "nvme", "storage", "mesh", "drive", "drives", "desktop", "laptop", "chassis", "diagnostic", "diagnostics", "update", "updates", "upgrade", "pacman", "apt", "dnf", "flatpak", "firmware"):
             selected_names.update({"astra_journal_and_crashes", "astra_services_and_storage", "astra_adaptive_storage", "astra_deep_scan", "astra_self_heal_repair", "astra_system_updates", "sudo_exec"})
         if _kw(low, "screen", "display", "page", "webpage", "web page", "clipboard", "copy", "paste", "ocr", "voice", "speak", "mic", "dictate", "picture", "image", "photo", "screenshot", "video", "clip", "mp4", "mkv", "mov", "webm", "audio", "mp3", "wav", "media", "pdf", "docx", "xlsx", "pptx"):
@@ -726,7 +726,7 @@ class HermesChatMixin:
                 if ext == ".docx" and "word/document.xml" in names:
                     parts.append(_xml_text(zf.read("word/document.xml"), only_t_tag=True))
                 elif ext == ".xlsx":
-                    for target in sorted(n for n in names if n.startswith("xl/sharedStrings") or n.startswith("xl/worksheets/sheet"))[:6]:
+                    for target in sorted(n for n in names if n.startswith(("xl/sharedStrings", "xl/worksheets/sheet")))[:6]:
                         txt = _xml_text(zf.read(target), only_t_tag=False)
                         if txt:
                             parts.append(f"[{Path(target).name}] {txt[:1500]}")

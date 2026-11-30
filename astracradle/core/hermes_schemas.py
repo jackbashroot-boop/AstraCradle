@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 
-def build_base_tool_schemas() -> list[dict[str, Any]]:
-    """Returns all built-in AstraCradle / OS / Network / AI tool definitions."""
-    return [
+@lru_cache(maxsize=1)
+def _cached_base_tool_schemas() -> tuple[dict[str, Any], ...]:
+    """Cached immutable tuple of built-in AstraCradle / OS / Network / AI tool definitions."""
+    return (
         {
             "type": "function",
             "function": {
@@ -833,4 +835,26 @@ def build_base_tool_schemas() -> list[dict[str, Any]]:
                 },
             },
         },
-    ]
+        {
+            "type": "function",
+            "function": {
+                "name": "astra_dual_link",
+                "description": "Inspect or switch Dual-Link Hold (Ethernet primary + cleanest Wi-Fi hot-standby, or 2 non-overlapping Wi-Fi channels / Wi-Fi 7 MLO) without interrupting gameplay.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["plan", "switch", "bond_commands"]},
+                        "prefer_ethernet": {"type": "boolean", "description": "Use wired Ethernet as primary when plugged in (default true)"},
+                        "defer_during_game": {"type": "boolean", "description": "Never interrupt healthy live gameplay/streams (default true)"},
+                        "dry_run": {"type": "boolean", "description": "Preview Make-Before-Break route swap without changing OS metrics"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
+    )
+
+
+def build_base_tool_schemas() -> list[dict[str, Any]]:
+    """Returns all built-in AstraCradle / OS / Network / AI tool definitions."""
+    return list(_cached_base_tool_schemas())
