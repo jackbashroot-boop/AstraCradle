@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -726,40 +727,101 @@ class ModuleAndUpdateManager:
 
         # 1. If running from a git clone with an upstream remote, pull directly so HEAD & editable .venv stay in sync
         if res.update_available and (base_dir / ".git").exists() and shutil.which("git"):
+            git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
             try:
-                subprocess.run(
-                    ["git", "-C", str(base_dir), "fetch", "origin"],
+                br_proc = subprocess.run(
+                    ["git", "-C", str(base_dir), "rev-parse", "--abbrev-ref", "HEAD"],
                     capture_output=True,
                     text=True,
-                    timeout=15,
+                    timeout=5,
+                    stdin=subprocess.DEVNULL,
+                    env=git_env,
                     check=False,
                 )
-                pull = subprocess.run(
-                    ["git", "-C", str(base_dir), "pull", "--ff-only"],
+                branch = (br_proc.stdout or "").strip()
+                if not branch or branch == "HEAD":
+                    branch = "main"
+
+                fetch_proc = subprocess.run(
+                    ["git", "-C", str(base_dir), "fetch", "origin", branch],
                     capture_output=True,
                     text=True,
                     timeout=20,
+                    stdin=subprocess.DEVNULL,
+                    env=git_env,
+                    check=False,
+                )
+                if fetch_proc.returncode != 0:
+                    subprocess.run(
+                        ["git", "-C", str(base_dir), "fetch", "origin"],
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                        stdin=subprocess.DEVNULL,
+                        env=git_env,
+                        check=False,
+                    )
+
+                pull = subprocess.run(
+                    ["git", "-C", str(base_dir), "pull", "--ff-only", "origin", branch],
+                    capture_output=True,
+                    text=True,
+                    timeout=25,
+                    stdin=subprocess.DEVNULL,
+                    env=git_env,
                     check=False,
                 )
                 if pull.returncode != 0:
                     pull = subprocess.run(
-                        ["git", "-C", str(base_dir), "pull", "--rebase", "--autostash"],
+                        ["git", "-C", str(base_dir), "pull", "--rebase", "--autostash", "origin", branch],
                         capture_output=True,
                         text=True,
-                        timeout=20,
+                        timeout=25,
+                        stdin=subprocess.DEVNULL,
+                        env=git_env,
                         check=False,
                     )
                 if pull.returncode == 0:
                     info = self.get_local_build_info(repo_dir=base_dir)
                     self.write_build_info_file(base_dir / "astracradle", info)
                     if run_pip:
-                        subprocess.run(
-                            [sys.executable, "-m", "pip", "install", "--quiet", "--no-deps", "-e", str(base_dir)],
-                            capture_output=True,
-                            text=True,
-                            timeout=120,
-                            check=False,
-                        )
+                        # Skip slow PyPI build-isolated pip rebuild when package is already editable from base_dir
+                        pkg_dir = (base_dir / "astracradle").resolve()
+                        already_editable = False
+                        try:
+                            import astracradle as _ac_pkg
+
+                            already_editable = Path(_ac_pkg.__file__).resolve().parent == pkg_dir
+                        except Exception:
+                            already_editable = False
+                        if not already_editable:
+                            pip_proc = subprocess.run(
+                                [
+                                    sys.executable,
+                                    "-m",
+                                    "pip",
+                                    "install",
+                                    "--quiet",
+                                    "--no-build-isolation",
+                                    "--no-deps",
+                                    "-e",
+                                    str(base_dir),
+                                ],
+                                capture_output=True,
+                                text=True,
+                                timeout=60,
+                                stdin=subprocess.DEVNULL,
+                                check=False,
+                            )
+                            if pip_proc.returncode != 0:
+                                subprocess.run(
+                                    [sys.executable, "-m", "pip", "install", "--quiet", "--no-deps", "-e", str(base_dir)],
+                                    capture_output=True,
+                                    text=True,
+                                    timeout=90,
+                                    stdin=subprocess.DEVNULL,
+                                    check=False,
+                                )
                     self.record_install_memory(
                         install_dir=base_dir,
                         install_method="github_pull",
@@ -767,6 +829,14 @@ class ModuleAndUpdateManager:
                         config=config,
                     )
                     return True, f"Updated from GitHub to {info['display_version']}! Restart AstraCradle to load changes."
+                pull_err = (pull.stderr or pull.stdout or "git pull failed").strip()
+                self.journal.log_event(
+                    "Updater",
+                    "pull_github",
+                    f"Git pull failed ({pull_err[:180]}); falling back to GitHub zip download",
+                    "Graceful fallback from git pull to GitHub archive bundle",
+                    "warn",
+                )
             except Exception as exc:
                 self.journal.log_event(
                     "Updater",
@@ -961,16 +1031,35 @@ class ModuleAndUpdateManager:
                     )
 
                 if run_pip:
-                    pip_cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--upgrade"]
+                    pip_cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--no-build-isolation", "--upgrade"]
                     if allow_same_version and new_t == cur_t:
-                        pip_cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--force-reinstall", "--no-deps"]
+                        pip_cmd = [
+                            sys.executable,
+                            "-m",
+                            "pip",
+                            "install",
+                            "--quiet",
+                            "--no-build-isolation",
+                            "--force-reinstall",
+                            "--no-deps",
+                        ]
                     pip_cmd.append(str(pkg_root))
                     proc = subprocess.run(
                         pip_cmd,
                         capture_output=True,
                         text=True,
-                        timeout=120,
+                        timeout=90,
+                        stdin=subprocess.DEVNULL,
                     )
+                    if proc.returncode != 0:
+                        fallback_cmd = [c for c in pip_cmd if c != "--no-build-isolation"]
+                        proc = subprocess.run(
+                            fallback_cmd,
+                            capture_output=True,
+                            text=True,
+                            timeout=120,
+                            stdin=subprocess.DEVNULL,
+                        )
                     if proc.returncode != 0:
                         return False, f"pip upgrade failed: {(proc.stderr or proc.stdout).strip()[:240]}"
 

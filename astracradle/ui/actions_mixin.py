@@ -334,17 +334,31 @@ class AstraCradleActionsMixin:
         if not want_upd:
             return False
         self._github_update_in_progress = True
+        if hasattr(self, "settings_gh_ver_lbl") and self.settings_gh_ver_lbl.winfo_exists():
+            self.settings_gh_ver_lbl.configure(
+                text=f"GitHub Sync: Downloading & installing {latest}...",
+                text_color=self.palette.accent_cyan,
+            )
+        if hasattr(self, "upd_status_lbl") and self.upd_status_lbl.winfo_exists():
+            self.upd_status_lbl.configure(text=f"Downloading & installing update {latest} from GitHub...")
+        self.show_toast(f"Downloading & installing AstraCradle {latest}...", important=True)
 
         def _apply_worker() -> None:
             repo_root = Path(__file__).resolve().parents[2]
-            ok, msg = self.updater.pull_from_github_and_update(self.config_obj, repo_dir=repo_root)
-            if ok:
-                reapplied, _ = self.updater.reapply_remembered_setup(
-                    self.config_obj, self.lifecycle, repo_dir=repo_root, wifi_optimizer=self.wifi_optimizer
-                )
-                if reapplied:
-                    msg = f"{msg} ({'; '.join(reapplied)})"
-                self.cfg_mgr.save(self.config_obj)
+            ok = False
+            msg = "Update failed."
+            try:
+                ok, msg = self.updater.pull_from_github_and_update(self.config_obj, repo_dir=repo_root)
+                if ok:
+                    reapplied, _ = self.updater.reapply_remembered_setup(
+                        self.config_obj, self.lifecycle, repo_dir=repo_root, wifi_optimizer=self.wifi_optimizer
+                    )
+                    if reapplied:
+                        msg = f"{msg} ({'; '.join(reapplied)})"
+                    self.cfg_mgr.save(self.config_obj)
+            except Exception as exc:
+                ok = False
+                msg = f"Update error: {exc}"
 
             def _done() -> None:
                 self._github_update_in_progress = False
@@ -356,8 +370,12 @@ class AstraCradleActionsMixin:
                     self.settings_ver_lbl.configure(text=f"{__app_name__} · {new_info['display_version']}")
                 if hasattr(self, "settings_gh_ver_lbl") and self.settings_gh_ver_lbl.winfo_exists():
                     self.settings_gh_ver_lbl.configure(
-                        text=f"GitHub Sync: Updated to {latest} — restarting automatically...",
-                        text_color=self.palette.accent_jade,
+                        text=(
+                            f"GitHub Sync: Updated to {latest} — restarting automatically..."
+                            if ok
+                            else f"GitHub Sync: Update failed ({msg[:90]})"
+                        ),
+                        text_color=(self.palette.accent_jade if ok else self.palette.accent_brass),
                     )
                 if hasattr(self, "upd_status_lbl") and self.upd_status_lbl.winfo_exists():
                     self.upd_status_lbl.configure(text=msg)
@@ -371,7 +389,7 @@ class AstraCradleActionsMixin:
             try:
                 self.after(0, _done)
             except Exception:
-                pass
+                self._github_update_in_progress = False
 
         threading.Thread(target=_apply_worker, daemon=True).start()
         return True
@@ -435,6 +453,9 @@ class AstraCradleActionsMixin:
         self.show_toast(f"Opened & copied Changelog URL: {url}")
 
     def on_check_updates(self) -> None:
+        if getattr(self, "_github_update_in_progress", False):
+            self.show_toast("Update is already running in the background — please wait a moment.")
+            return
         if hasattr(self, "set_update_repo_var"):
             repo_txt = self.set_update_repo_var.get().strip()
             if repo_txt and repo_txt != self.config_obj.update_repo_url:
@@ -442,42 +463,130 @@ class AstraCradleActionsMixin:
                 self.cfg_mgr.save(self.config_obj)
 
         repo_root = Path(__file__).resolve().parents[2]
-        res = self.updater.check_for_updates(self.config_obj, check_remote=True, repo_dir=repo_root)
-        build_info = self.updater.get_local_build_info(repo_dir=repo_root)
-        changelog_url = self.updater.get_changelog_url(self.config_obj, repo_dir=repo_root)
-        if res.update_available:
-            if res.release_notes.startswith("https://"):
-                if not self._show_startup_popups or messagebox.askyesno(
-                    f"AstraCradle Update Ready ({res.latest_version})",
-                    f"A newer version ({res.latest_version}) is live on GitHub.\n\n"
-                    f"View full changelog in the repo:\n{changelog_url}\n\n"
-                    "Download, install, and restart automatically once finished? (Your settings & rollback vault stay untouched.)",
-                ):
-                    ok, msg = self.updater.pull_from_github_and_update(self.config_obj, repo_dir=repo_root)
-                    if ok:
-                        reapplied, _ = self.updater.reapply_remembered_setup(
-                            self.config_obj, self.lifecycle, repo_dir=repo_root, wifi_optimizer=self.wifi_optimizer
-                        )
-                        if reapplied:
-                            msg = f"{msg} ({'; '.join(reapplied)})"
-                        self.cfg_mgr.save(self.config_obj)
-                        self._refresh_install_memory_label()
-                        new_info = self.updater.get_local_build_info(repo_dir=repo_root)
-                        if hasattr(self, "settings_ver_lbl") and self.settings_ver_lbl.winfo_exists():
-                            self.settings_ver_lbl.configure(text=f"{__app_name__} · {new_info['display_version']}")
-                        if hasattr(self, "settings_gh_ver_lbl") and self.settings_gh_ver_lbl.winfo_exists():
-                            self.settings_gh_ver_lbl.configure(
-                                text=f"GitHub Sync: Updated to {res.latest_version} — restarting automatically...",
-                                text_color=self.palette.accent_jade,
-                            )
-                    self.upd_status_lbl.configure(text=msg)
-                    self.show_toast(
-                        f"Update to {res.latest_version} complete! Closing & restarting AstraCradle..." if ok else msg,
-                        important=True,
+        if not self._show_startup_popups:
+            # Headless / unit-test synchronous path
+            res = self.updater.check_for_updates(self.config_obj, check_remote=True, repo_dir=repo_root)
+            changelog_url = self.updater.get_changelog_url(self.config_obj, repo_dir=repo_root)
+            if res.update_available and res.release_notes.startswith("https://"):
+                ok, msg = self.updater.pull_from_github_and_update(self.config_obj, repo_dir=repo_root)
+                if ok:
+                    reapplied, _ = self.updater.reapply_remembered_setup(
+                        self.config_obj, self.lifecycle, repo_dir=repo_root, wifi_optimizer=self.wifi_optimizer
                     )
-                    if ok and self._show_startup_popups:
-                        self.after(350, self.restart_application)
+                    if reapplied:
+                        msg = f"{msg} ({'; '.join(reapplied)})"
+                    self.cfg_mgr.save(self.config_obj)
+                    self._refresh_install_memory_label()
+                self.upd_status_lbl.configure(text=msg)
+                self.show_toast(msg, important=True)
+                return
+            self._finish_local_update_check(res, repo_root, changelog_url)
+            return
+
+        if hasattr(self, "settings_gh_ver_lbl") and self.settings_gh_ver_lbl.winfo_exists():
+            self.settings_gh_ver_lbl.configure(
+                text="GitHub Sync: Checking repository for updates...",
+                text_color=self.palette.accent_cyan,
+            )
+        if hasattr(self, "upd_status_lbl") and self.upd_status_lbl.winfo_exists():
+            self.upd_status_lbl.configure(text="Checking GitHub for updates...")
+        self.show_toast("Checking GitHub for updates...")
+
+        def _check_worker() -> None:
+            try:
+                res = self.updater.check_for_updates(self.config_obj, check_remote=True, repo_dir=repo_root)
+                changelog_url = self.updater.get_changelog_url(self.config_obj, repo_dir=repo_root)
+            except Exception as exc:
+                err_msg = f"Update check failed: {exc}"
+                self.after(0, lambda m=err_msg: self.show_toast(m, important=True))
+                return
+
+            def _on_checked() -> None:
+                if not self.winfo_exists():
                     return
+                if res.update_available and res.release_notes.startswith("https://"):
+                    want_upd = messagebox.askyesno(
+                        f"AstraCradle Update Ready ({res.latest_version})",
+                        f"A newer version ({res.latest_version}) is live on GitHub.\n\n"
+                        f"View full changelog in the repo:\n{changelog_url}\n\n"
+                        "Download, install, and restart automatically once finished? (Your settings & rollback vault stay untouched.)",
+                    )
+                    if not want_upd:
+                        if hasattr(self, "upd_status_lbl") and self.upd_status_lbl.winfo_exists():
+                            self.upd_status_lbl.configure(text=f"Update {res.latest_version} skipped for now.")
+                        return
+                    self._github_update_in_progress = True
+                    if hasattr(self, "settings_gh_ver_lbl") and self.settings_gh_ver_lbl.winfo_exists():
+                        self.settings_gh_ver_lbl.configure(
+                            text=f"GitHub Sync: Pulling & installing {res.latest_version}...",
+                            text_color=self.palette.accent_cyan,
+                        )
+                    if hasattr(self, "upd_status_lbl") and self.upd_status_lbl.winfo_exists():
+                        self.upd_status_lbl.configure(text=f"Pulling & installing {res.latest_version}...")
+                    self.show_toast(f"Installing update {res.latest_version}...", important=True)
+
+                    def _pull_worker() -> None:
+                        ok = False
+                        msg = "Update failed."
+                        try:
+                            ok, msg = self.updater.pull_from_github_and_update(self.config_obj, repo_dir=repo_root)
+                            if ok:
+                                reapplied, _ = self.updater.reapply_remembered_setup(
+                                    self.config_obj,
+                                    self.lifecycle,
+                                    repo_dir=repo_root,
+                                    wifi_optimizer=self.wifi_optimizer,
+                                )
+                                if reapplied:
+                                    msg = f"{msg} ({'; '.join(reapplied)})"
+                                self.cfg_mgr.save(self.config_obj)
+                        except Exception as exc:
+                            ok = False
+                            msg = f"Update error: {exc}"
+
+                        def _pull_done() -> None:
+                            self._github_update_in_progress = False
+                            if not self.winfo_exists():
+                                return
+                            self._refresh_install_memory_label()
+                            new_info = self.updater.get_local_build_info(repo_dir=repo_root)
+                            if hasattr(self, "settings_ver_lbl") and self.settings_ver_lbl.winfo_exists():
+                                self.settings_ver_lbl.configure(text=f"{__app_name__} · {new_info['display_version']}")
+                            if hasattr(self, "settings_gh_ver_lbl") and self.settings_gh_ver_lbl.winfo_exists():
+                                self.settings_gh_ver_lbl.configure(
+                                    text=(
+                                        f"GitHub Sync: Updated to {res.latest_version} — restarting automatically..."
+                                        if ok
+                                        else f"GitHub Sync: Update failed ({msg[:90]})"
+                                    ),
+                                    text_color=(self.palette.accent_jade if ok else self.palette.accent_brass),
+                                )
+                            if hasattr(self, "upd_status_lbl") and self.upd_status_lbl.winfo_exists():
+                                self.upd_status_lbl.configure(text=msg)
+                            self.show_toast(
+                                f"Update to {res.latest_version} complete! Closing & restarting AstraCradle..." if ok else msg,
+                                important=True,
+                            )
+                            if ok and self._show_startup_popups:
+                                self.after(350, self.restart_application)
+
+                        try:
+                            self.after(0, _pull_done)
+                        except Exception:
+                            self._github_update_in_progress = False
+
+                    threading.Thread(target=_pull_worker, daemon=True).start()
+                    return
+
+                self._finish_local_update_check(res, repo_root, changelog_url)
+
+            self.after(0, _on_checked)
+
+        threading.Thread(target=_check_worker, daemon=True).start()
+
+    def _finish_local_update_check(self, res, repo_root: Path, changelog_url: str) -> None:
+        build_info = self.updater.get_local_build_info(repo_dir=repo_root)
+        if res.update_available:
             bundle_cand = Path(res.release_notes) if res.release_notes and Path(res.release_notes).exists() else None
             if bundle_cand is not None:
                 if not self._show_startup_popups or messagebox.askyesno(
