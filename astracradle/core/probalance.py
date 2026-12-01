@@ -12,6 +12,7 @@ import psutil
 from .config import AppConfig, ConfigManager, DEFAULT_PROTECTED_PROCESSES, SITUATION_PROFILES
 from .journal import ForensicJournal
 from .models import ProcessInfo, utc_now_iso
+from .runtime_utils import atomic_write_json
 
 
 @dataclass
@@ -121,9 +122,7 @@ class ProBalanceEngine:
 
     def save_rules(self, rules: list[AppProfileRule]) -> None:
         self.cfg_mgr.ensure_directories()
-        tmp = self.rules_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps([asdict(r) for r in rules], indent=2), encoding="utf-8")
-        os.replace(tmp, self.rules_path)
+        atomic_write_json(self.rules_path, [asdict(r) for r in rules])
 
     def save_custom_rule(
         self,
@@ -199,9 +198,7 @@ class ProBalanceEngine:
             "active_escalation": asdict(self.active_escalation) if self.active_escalation else None,
             "recent_events": self.recent_events[:20],
         }
-        tmp = self.state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        os.replace(tmp, self.state_path)
+        atomic_write_json(self.state_path, payload)
 
     def _is_protected(self, proc: ProcessInfo, config: AppConfig) -> bool:
         if proc.protected or proc.pid <= 4 or proc.pid == os.getpid():

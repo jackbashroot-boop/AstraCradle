@@ -726,18 +726,18 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             except Exception:
                 pass
             try:
-                from ..core.scryvane_bridge import ScryvaneCommandCenterBridge
-
-                scry = (
-                    self.hermes_mgr.get_scryvane_bridge()
-                    if getattr(self, "hermes_mgr", None) is not None
-                    else ScryvaneCommandCenterBridge(self.cfg_mgr, self.journal, adapter=self._active_adapter())
-                )
-                scry.consume_trigger_if_pending(self.config_obj)
+                self._get_scryvane_bridge().consume_trigger_if_pending(self.config_obj)
             except Exception:
                 pass
 
         threading.Thread(target=_worker, name="AstraBootIntegrity", daemon=True).start()
+
+    def _get_scryvane_bridge(self):
+        if getattr(self, "hermes_mgr", None) is not None:
+            return self.hermes_mgr.get_scryvane_bridge()
+        from ..core.scryvane_bridge import ScryvaneCommandCenterBridge
+
+        return ScryvaneCommandCenterBridge(self.cfg_mgr, self.journal, adapter=self._active_adapter())
 
     @staticmethod
     def _compute_responsive_geometry(screen_w: int, screen_h: int) -> tuple[int, int, int, int]:
@@ -5426,20 +5426,10 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                 self._astrabeam_server.rotate_credentials_on_attack()
 
         def _scryvane_feed() -> dict[str, Any] | None:
-            if getattr(self, "hermes_mgr", None) is not None:
-                return self.hermes_mgr.get_scryvane_bridge().get_latest_feed()
-            from ..core.scryvane_bridge import ScryvaneCommandCenterBridge
-
-            return ScryvaneCommandCenterBridge(self.cfg_mgr, self.journal, adapter=self._active_adapter()).get_latest_feed()
+            return self._get_scryvane_bridge().get_latest_feed()
 
         def _scryvane_trigger(auto_fix: bool, include_net: bool) -> dict[str, Any]:
-            if getattr(self, "hermes_mgr", None) is not None:
-                bridge = self.hermes_mgr.get_scryvane_bridge()
-            else:
-                from ..core.scryvane_bridge import ScryvaneCommandCenterBridge
-
-                bridge = ScryvaneCommandCenterBridge(self.cfg_mgr, self.journal, adapter=self._active_adapter())
-            return bridge.run_full_diagnostic(
+            return self._get_scryvane_bridge().run_full_diagnostic(
                 self.config_obj,
                 trigger_source="scryvane",
                 auto_fix=auto_fix,

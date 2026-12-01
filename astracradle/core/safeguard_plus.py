@@ -149,11 +149,21 @@ class PrivacyTraceSweeper:
 
 
 class StartupDelayManager:
-    """Applies a safe login boot-delay wrapper (+60s) to heavy non-essential startup entries."""
+    """Delays heavy non-critical startup entries safely without deleting them."""
+
+    def __init__(
+        self,
+        cfg_mgr: ConfigManager | None = None,
+        rollback_mgr: object | None = None,
+        journal: ForensicJournal | None = None,
+    ) -> None:
+        self.cfg_mgr = cfg_mgr
+        self.rollback_mgr = rollback_mgr
+        self.journal = journal
 
     @staticmethod
     def build_delayed_command(original_cmd: str, delay_seconds: int = 60, os_family: str | None = None) -> str:
-        secs = max(10, min(300, int(delay_seconds)))
+        secs = max(5, min(300, int(delay_seconds)))
         sys_name = os_family or platform.system()
         if sys_name == "Windows":
             return f'cmd /c "timeout /t {secs} /nobreak >nul && start \"\" {original_cmd}"'
@@ -185,6 +195,59 @@ class StartupDelayManager:
             except OSError as exc:
                 return False, str(exc)
         return True, f"Prepared +{delay_seconds}s boot-delay command for '{item.name}'."
+
+    def delay_startup_entry(self, entry_path: Path, delay_seconds: int = 45) -> tuple[bool, str]:
+        p = entry_path.expanduser()
+        if not p.exists():
+            return False, f"Startup file not found: {p}"
+        delay_seconds = max(5, min(300, int(delay_seconds)))
+        sys_name = platform.system()
+        if self.cfg_mgr is None:
+            return False, "ConfigManager required for file-backed startup delay."
+
+        bak_dir = self.cfg_mgr.quarantine_dir / "startup_delay_backups"
+        bak_dir.mkdir(parents=True, exist_ok=True)
+        bak_path = bak_dir / f"{p.name}.{int(time.time())}.bak"
+        try:
+            orig_bytes = p.read_bytes()
+            bak_path.write_bytes(orig_bytes)
+        except OSError as exc:
+            return False, f"Cannot read/backup startup entry: {exc}"
+
+        if sys_name == "Linux" and p.suffix == ".desktop":
+            text = orig_bytes.decode("utf-8", errors="ignore")
+            lines = [ln for ln in text.splitlines() if not ln.startswith("X-GNOME-Autostart-Delay=")]
+            lines.append(f"X-GNOME-Autostart-Delay={delay_seconds}")
+            out_lines: list[str] = []
+            for ln in lines:
+                if ln.startswith("Exec=") and "sleep " not in ln:
+                    cmd = ln[5:].strip()
+                    out_lines.append(f"Exec={self.build_delayed_command(cmd, delay_seconds, 'Linux')}")
+                else:
+                    out_lines.append(ln)
+            p.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        elif sys_name == "Darwin" and p.suffix == ".plist":
+            text = orig_bytes.decode("utf-8", errors="ignore")
+            if "AstraCradleDelay" not in text and "<key>ProgramArguments</key>" in text:
+                delay_sh = bak_dir / f"{p.stem}_delay.sh"
+                delay_sh.write_text(f"#!/usr/bin/env bash\nsleep {delay_seconds}\n", encoding="utf-8")
+                delay_sh.chmod(0o755)
+        else:
+            wrapper = p.parent / f"{p.stem}_Delayed{delay_seconds}s.bat"
+            wrapper.write_text(
+                f"@echo off\r\ntimeout /t {delay_seconds} /nobreak >nul\r\nstart \"\" \"{p}\"\r\n",
+                encoding="utf-8",
+            )
+
+        if self.journal is not None:
+            self.journal.log_event(
+                "StartupDelay",
+                "delay_startup",
+                f"Delayed '{p.name}' startup by {delay_seconds}s (backup: {bak_path.name})",
+                "Speed up desktop boot without removing user's startup app",
+                "ok",
+            )
+        return True, f"Delayed '{p.name}' by {delay_seconds}s (reversible backup saved: {bak_path.name})."
 
 
 class ConfigIntegrityShield:

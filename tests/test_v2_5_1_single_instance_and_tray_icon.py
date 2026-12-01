@@ -2875,7 +2875,7 @@ def test_hermes_lan_smart_tv_youtube_detection_and_sinkhole_aim(monkeypatch) -> 
 
         # 2. Mock LAN ARP + SSDP + Samsung DIAL YouTube active probe & verify scan_lan + aim_tv_at_sinkhole
         monkeypatch.setattr(lan_tv, "_probe_ssdp", lambda timeout=0.7: {"192.168.0.55": "Samsung Tizen TV DIAL"})
-        monkeypatch.setattr(lan_tv, "_probe_mdns_tvs", lambda: {})
+        monkeypatch.setattr(lan_tv, "_probe_mdns_tvs", dict)
         monkeypatch.setattr(lan_tv, "_read_arp_table", lambda: {"192.168.0.55": "f4:7b:5e:11:22:33", "192.168.0.1": "aa:bb:cc:dd:ee:ff"})
         monkeypatch.setattr(
             lan_tv,

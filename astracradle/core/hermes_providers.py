@@ -266,10 +266,18 @@ def list_ollama_cli_models() -> list[str]:
     if not obin:
         return []
     try:
-        p = subprocess.run([obin, "list"], capture_output=True, text=True, timeout=4)
+        p = subprocess.run(
+            [obin, "list"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if p.returncode != 0:
+            return []
         out: list[str] = []
         for ln in (p.stdout or "").splitlines()[1:]:
-            parts = ln.split()
+            parts = ln.strip().split()
             if parts:
                 out.append(parts[0].strip())
         return out

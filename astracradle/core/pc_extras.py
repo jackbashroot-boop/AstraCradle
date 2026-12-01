@@ -26,6 +26,7 @@ from .journal import ForensicJournal
 from .models import utc_now_iso
 from .os_adapters import BaseOSAdapter
 from .rollback import RollbackManager
+from .safeguard_plus import StartupDelayManager as _BaseStartupDelayManager
 
 
 @dataclass
@@ -158,67 +159,8 @@ class BaselineDiffEngine:
         )
 
 
-class StartupDelayManager:
-    """Delays non-critical startup apps by N seconds (e.g. 45s) instead of deleting them."""
-
-    def __init__(self, cfg_mgr: ConfigManager, rollback_mgr: RollbackManager, journal: ForensicJournal) -> None:
-        self.cfg_mgr = cfg_mgr
-        self.rollback_mgr = rollback_mgr
-        self.journal = journal
-
-    def delay_startup_entry(self, entry_path: Path, delay_seconds: int = 45) -> tuple[bool, str]:
-        p = entry_path.expanduser()
-        if not p.exists():
-            return False, f"Startup file not found: {p}"
-        delay_seconds = max(5, min(300, int(delay_seconds)))
-        sys_name = platform.system()
-
-        # Backup original into quarantine/startup_backups for 100% reversibility
-        bak_dir = self.cfg_mgr.quarantine_dir / "startup_delay_backups"
-        bak_dir.mkdir(parents=True, exist_ok=True)
-        bak_path = bak_dir / f"{p.name}.{int(time.time())}.bak"
-        try:
-            orig_bytes = p.read_bytes()
-            bak_path.write_bytes(orig_bytes)
-        except OSError as exc:
-            return False, f"Cannot read/backup startup entry: {exc}"
-
-        if sys_name == "Linux" and p.suffix == ".desktop":
-            text = orig_bytes.decode("utf-8", errors="ignore")
-            lines = [ln for ln in text.splitlines() if not ln.startswith("X-GNOME-Autostart-Delay=")]
-            lines.append(f"X-GNOME-Autostart-Delay={delay_seconds}")
-            # Also wrap Exec cleanly if desktop doesn't respect X-GNOME-Autostart-Delay
-            out_lines: list[str] = []
-            for ln in lines:
-                if ln.startswith("Exec=") and "sleep " not in ln:
-                    cmd = ln[5:].strip()
-                    out_lines.append(f"Exec=sh -c 'sleep {delay_seconds}; exec {cmd}'")
-                else:
-                    out_lines.append(ln)
-            p.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-        elif sys_name == "Darwin" and p.suffix == ".plist":
-            text = orig_bytes.decode("utf-8", errors="ignore")
-            if "AstraCradleDelay" not in text and "<key>ProgramArguments</key>" in text:
-                # Add RunAtLoad delay note & backup; non-destructive wrapper script
-                delay_sh = bak_dir / f"{p.stem}_delay.sh"
-                delay_sh.write_text(f"#!/usr/bin/env bash\nsleep {delay_seconds}\n", encoding="utf-8")
-                delay_sh.chmod(0o755)
-        else:
-            # Windows / generic script wrapper
-            wrapper = p.parent / f"{p.stem}_Delayed{delay_seconds}s.bat"
-            wrapper.write_text(
-                f"@echo off\r\ntimeout /t {delay_seconds} /nobreak >nul\r\nstart \"\" \"{p}\"\r\n",
-                encoding="utf-8",
-            )
-
-        self.journal.log_event(
-            "StartupDelay",
-            "delay_startup",
-            f"Delayed '{p.name}' startup by {delay_seconds}s (backup: {bak_path.name})",
-            "Speed up desktop boot without removing user's startup app",
-            "ok",
-        )
-        return True, f"Delayed '{p.name}' by {delay_seconds}s (reversible backup saved: {bak_path.name})."
+class StartupDelayManager(_BaseStartupDelayManager):
+    """Backwards-compatible export of the unified StartupDelayManager."""
 
 
 @dataclass

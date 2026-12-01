@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import platform
@@ -238,3 +239,32 @@ class TaskRunner:
 
     def shutdown(self, wait: bool = False) -> None:
         self._pool.shutdown(wait=wait, cancel_futures=True)
+
+
+def atomic_write_json(
+    path: Path,
+    payload: Any,
+    *,
+    bak_path: Path | None = None,
+    chmod_0600: bool = False,
+    indent: int = 2,
+) -> None:
+    """Atomically serializes JSON to `path` (and optional `.bak`) via thread-scoped temp files."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(payload, indent=indent).encode("utf-8")
+    tid = threading.get_ident()
+    tmp = path.with_name(f".{path.name}.{tid}.tmp")
+    tmp.write_bytes(raw)
+    tmp.replace(path)
+    if bak_path is not None:
+        bak_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_b = bak_path.with_name(f".{bak_path.name}.{tid}.tmp")
+        tmp_b.write_bytes(raw)
+        tmp_b.replace(bak_path)
+    if chmod_0600 and os.name == "posix":
+        for p in (path, bak_path):
+            if p is not None and p.exists():
+                try:
+                    os.chmod(p, 0o600)
+                except OSError:
+                    pass

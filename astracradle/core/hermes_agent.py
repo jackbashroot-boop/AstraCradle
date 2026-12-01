@@ -116,6 +116,7 @@ class HermesRunResult:
 
 from .hermes_providers import (
     find_ollama_bin as _find_ollama_bin_helper,
+    list_ollama_cli_models as _list_ollama_cli_models_helper,
     model_tag_matches as _model_tag_matches_helper,
     parse_float_safe as _parse_float_safe,
     recommend_models_payload as _recommend_models_payload,
@@ -1015,24 +1016,10 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         merged: list[str] = list(api_models)
         seen = {m.lower() for m in merged}
         if not running:
-            obin = cls.find_ollama_bin()
-            if obin:
-                try:
-                    p = subprocess.run(
-                        [obin, "list"],
-                        capture_output=True,
-                        text=True,
-                        timeout=3,
-                        creationflags=_WIN_NO_WINDOW,
-                    )
-                    if p.returncode == 0:
-                        for ln in p.stdout.splitlines()[1:]:
-                            tok = (ln.strip().split() or [""])[0]
-                            if tok and tok.lower() not in seen:
-                                seen.add(tok.lower())
-                                merged.append(tok)
-                except Exception:
-                    pass
+            for tok in _list_ollama_cli_models_helper():
+                if tok and tok.lower() not in seen:
+                    seen.add(tok.lower())
+                    merged.append(tok)
         for dm in cls.scan_ollama_disk_manifests():
             if dm.lower() not in seen:
                 seen.add(dm.lower())

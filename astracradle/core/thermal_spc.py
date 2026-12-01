@@ -5,11 +5,11 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 import json
 import math
-import os
 
 from .config import ConfigManager
 from .journal import ForensicJournal
 from .models import utc_now_iso
+from .runtime_utils import atomic_write_json
 
 
 WORKLOAD_TIERS = ("idle", "light", "heavy", "gaming")
@@ -131,12 +131,7 @@ class ThermalSpcMonitor:
 
     def save_baselines(self, baselines: dict[str, WorkloadBaseline]) -> None:
         self.cfg_mgr.ensure_directories()
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps({k: asdict(v) for k, v in baselines.items()}, indent=2),
-            encoding="utf-8",
-        )
-        os.replace(tmp, self.path)
+        atomic_write_json(self.path, {k: asdict(v) for k, v in baselines.items()})
 
     def reset_baselines(self, tier: str | None = None) -> None:
         baselines = self.load_baselines()

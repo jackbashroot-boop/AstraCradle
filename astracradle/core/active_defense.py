@@ -21,6 +21,7 @@ from typing import Any, Callable
 from .config import AppConfig, ConfigManager
 from .journal import ForensicJournal
 from .models import utc_now_iso
+from .runtime_utils import atomic_write_json
 
 
 _DESTRUCTIVE_CMD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -237,20 +238,7 @@ class ActiveSelfDefenseEngine:
                     "recent_attack_count": len(self._recent_attacks),
                     "updated_at": utc_now_iso(),
                 }
-                raw_bytes = json.dumps(payload, indent=2).encode("utf-8")
-                tid = threading.get_ident()
-                tmp = self.state_path.with_name(f".{self.state_path.name}.{tid}.tmp")
-                tmp.write_bytes(raw_bytes)
-                tmp.replace(self.state_path)
-                tmp_bak = self.state_bak_path.with_name(f".{self.state_bak_path.name}.{tid}.tmp")
-                tmp_bak.write_bytes(raw_bytes)
-                tmp_bak.replace(self.state_bak_path)
-                if os.name == "posix":
-                    for p in (self.state_path, self.state_bak_path):
-                        try:
-                            os.chmod(p, 0o600)
-                        except OSError:
-                            pass
+                atomic_write_json(self.state_path, payload, bak_path=self.state_bak_path, chmod_0600=True)
                 self._last_state_write_mono = now
             except Exception:
                 pass
@@ -576,15 +564,15 @@ class ActiveSelfDefenseEngine:
                 continue
             fname = cand.rsplit("/", 1)[-1]
             if fname in _ASTRA_PROTECTED_FILENAMES and (
-                cand.startswith(astra_base + "/")
-                or cand.startswith(astra_state + "/")
+                cand.startswith((astra_base + "/", astra_state + "/"))
                 or "/.astracradle/" in cand
                 or "/astracradle/" in cand
             ):
                 return True
-            if cand.startswith(astra_base + "/certs") or cand.startswith(astra_state + "/"):
-                if fname in _ASTRA_PROTECTED_FILENAMES or "/certs/" in cand:
-                    return True
+            if cand.startswith((astra_base + "/certs", astra_state + "/")) and (
+                fname in _ASTRA_PROTECTED_FILENAMES or "/certs/" in cand
+            ):
+                return True
         return False
 
     def inspect_and_guard_tool_call(

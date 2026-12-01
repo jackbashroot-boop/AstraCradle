@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 from dataclasses import asdict, dataclass, field
-import ipaddress
 import json
-import os
-from pathlib import Path
 import platform
 import socket
 import threading
@@ -19,12 +16,14 @@ import psutil
 
 from .. import __version__
 from .active_defense import ActiveSelfDefenseEngine
+from .astrabeam import TailscaleDiscovery
 from .config import AppConfig, ConfigManager
 from .diagnostics import DiagnosticsEngine
 from .journal import ForensicJournal
 from .micro_agents import MicroAgentOrchestrator
 from .models import utc_now_iso
 from .os_adapters import BaseOSAdapter, get_os_adapter
+from .runtime_utils import atomic_write_json
 from .telemetry import TelemetryCollector, format_bytes
 from .telemetry_history import GpuTelemetryCollector
 
@@ -99,31 +98,8 @@ class ScryvaneCommandCenterBridge:
             host = parsed.hostname.strip().lower()
             if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".ts.net"):
                 return True
-            try:
-                addr = ipaddress.ip_address(host)
-                return addr.is_loopback or (addr in ipaddress.ip_network("100.64.0.0/10"))
-            except ValueError:
-                return False
+            return TailscaleDiscovery.is_tailscale_or_loopback(host)
         return False
-
-    def _atomic_write_json(self, path: Path, payload: dict[str, Any], bak_path: Path | None = None) -> None:
-        self._ensure_dirs()
-        raw = json.dumps(payload, indent=2).encode("utf-8")
-        tid = threading.get_ident()
-        tmp = path.with_name(f".{path.name}.{tid}.tmp")
-        tmp.write_bytes(raw)
-        tmp.replace(path)
-        if bak_path is not None:
-            tmp_b = bak_path.with_name(f".{bak_path.name}.{tid}.tmp")
-            tmp_b.write_bytes(raw)
-            tmp_b.replace(bak_path)
-        if os.name == "posix":
-            for p in (path, bak_path):
-                if p is not None and p.exists():
-                    try:
-                        os.chmod(p, 0o600)
-                    except OSError:
-                        pass
 
     def _collect_storage(self) -> list[dict[str, Any]]:
         disks: list[dict[str, Any]] = []
@@ -362,7 +338,8 @@ class ScryvaneCommandCenterBridge:
         with self._lock:
             self._last_report = report
             try:
-                self._atomic_write_json(self.feed_path, payload, self.feed_bak_path)
+                self._ensure_dirs()
+                atomic_write_json(self.feed_path, payload, bak_path=self.feed_bak_path, chmod_0600=True)
             except Exception:
                 pass
 
@@ -426,7 +403,8 @@ class ScryvaneCommandCenterBridge:
         )
         safe_id = "".join(ch for ch in req_id if ch.isalnum() or ch in ("_", "-"))[:64] or "latest"
         try:
-            self._atomic_write_json(self.responses_dir / f"{safe_id}.json", rep.to_dict())
+            self._ensure_dirs()
+            atomic_write_json(self.responses_dir / f"{safe_id}.json", rep.to_dict(), chmod_0600=True)
         except Exception:
             pass
         return rep

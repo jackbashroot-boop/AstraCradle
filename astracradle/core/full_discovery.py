@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
-import os
 from pathlib import Path
 import platform
 from typing import Any
@@ -22,6 +21,7 @@ from .os_adapters import BaseOSAdapter
 from .perf_guardian import DeviceGlitchAdvisor, NetworkAndDnsAdvisor
 from .playbook import PlaybookBuilder
 from .rollback import RollbackManager
+from .runtime_utils import atomic_write_json
 from .safeguard_plus import ConfigIntegrityShield
 from .storage_deep import DevAndAIMoVaultScanner, SmartDiskMonitor
 from .telemetry import TelemetryCollector, format_bytes
@@ -113,9 +113,7 @@ class FullSystemDiscoveryEngine:
     def save_baseline(self, baseline: FullSystemBaseline) -> Path:
         self.cfg_mgr.ensure_directories()
         baseline.baseline_json_path = str(self.baseline_path)
-        tmp = self.baseline_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(asdict(baseline), indent=2), encoding="utf-8")
-        os.replace(tmp, self.baseline_path)
+        atomic_write_json(self.baseline_path, asdict(baseline))
         return self.baseline_path
 
     def run_full_discovery(
