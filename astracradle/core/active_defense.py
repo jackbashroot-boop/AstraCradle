@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import deque
+import concurrent.futures
 from dataclasses import dataclass, field
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -102,43 +104,78 @@ class ActiveSelfDefenseEngine:
         self.journal = journal
         self.on_lockdown_callback = on_lockdown_callback
         self.state_path = cfg_mgr.state_dir / "active_defense_state.json"
+        self.state_bak_path = cfg_mgr.state_dir / "active_defense_state.json.bak"
         self._lock = threading.RLock()
         self._recent_attacks: deque[float] = deque(maxlen=64)
+        self._flood_ticks: deque[float] = deque(maxlen=128)
         self._swarm_signals: deque[SwarmSignal] = deque(maxlen=64)
+        self._last_state_write_mono: float = 0.0
         self.lockdown_active: bool = False
         self.swarm_posture: str = "normal"
         self.strict_settings_mode: bool = False
+        self.flood_shedding_active: bool = False
+        self.dropped_flood_calls: int = 0
+        self.active_replicas: int = 1
+        self.replica_cap: int = 4
+        self.quarantined_ips: dict[str, dict[str, Any]] = {}
+        self.countermeasures_taken: list[str] = []
         self.last_incident_reason: str = ""
         self._load_state()
 
     def _load_state(self) -> None:
-        if not self.state_path.exists():
-            return
-        try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                self.lockdown_active = bool(raw.get("lockdown_active", False))
-                self.swarm_posture = str(raw.get("swarm_posture") or ("lockdown" if self.lockdown_active else "normal"))
-                self.strict_settings_mode = bool(raw.get("strict_settings_mode", self.lockdown_active))
-                self.last_incident_reason = str(raw.get("last_incident_reason") or "")
-        except Exception:
-            pass
+        for idx, cand in enumerate((self.state_path, self.state_bak_path)):
+            if not cand.exists():
+                continue
+            try:
+                raw = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self.lockdown_active = bool(raw.get("lockdown_active", False))
+                    self.swarm_posture = str(raw.get("swarm_posture") or ("lockdown" if self.lockdown_active else "normal"))
+                    self.strict_settings_mode = bool(raw.get("strict_settings_mode", self.lockdown_active))
+                    self.last_incident_reason = str(raw.get("last_incident_reason") or "")
+                    if isinstance(raw.get("quarantined_ips"), dict):
+                        self.quarantined_ips = dict(raw["quarantined_ips"])
+                    if idx == 1:
+                        # Replicate back to primary if primary was deleted or corrupted
+                        self._save_state(force=True)
+                    return
+            except Exception:
+                continue
 
-    def _save_state(self) -> None:
+    def _save_state(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and self.flood_shedding_active and (now - self._last_state_write_mono) < 0.5:
+            return
         try:
             self.cfg_mgr.ensure_directories()
             payload = {
                 "lockdown_active": self.lockdown_active,
                 "swarm_posture": self.swarm_posture,
                 "strict_settings_mode": self.strict_settings_mode,
+                "flood_shedding_active": self.flood_shedding_active,
+                "dropped_flood_calls": self.dropped_flood_calls,
+                "active_replicas": self.active_replicas,
+                "replica_cap": self.replica_cap,
+                "quarantined_ips": self.quarantined_ips,
                 "active_sentinels": sorted({s.sentinel for s in self._swarm_signals}),
                 "last_incident_reason": self.last_incident_reason,
                 "recent_attack_count": len(self._recent_attacks),
                 "updated_at": utc_now_iso(),
             }
+            raw_bytes = json.dumps(payload, indent=2).encode("utf-8")
             tmp = self.state_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            tmp.write_bytes(raw_bytes)
             tmp.replace(self.state_path)
+            tmp_bak = self.state_bak_path.with_suffix(".bak.tmp")
+            tmp_bak.write_bytes(raw_bytes)
+            tmp_bak.replace(self.state_bak_path)
+            if os.name == "posix":
+                for p in (self.state_path, self.state_bak_path):
+                    try:
+                        os.chmod(p, 0o600)
+                    except OSError:
+                        pass
+            self._last_state_write_mono = now
         except Exception:
             pass
 
@@ -147,10 +184,15 @@ class ActiveSelfDefenseEngine:
             self.lockdown_active = False
             self.swarm_posture = "normal"
             self.strict_settings_mode = False
+            self.flood_shedding_active = False
+            self.dropped_flood_calls = 0
+            self.active_replicas = 1
             self._recent_attacks.clear()
+            self._flood_ticks.clear()
             self._swarm_signals.clear()
+            self.countermeasures_taken.clear()
             self.last_incident_reason = ""
-            self._save_state()
+            self._save_state(force=True)
         if self.journal:
             self.journal.log_event(
                 component="ActiveSelfDefense",
@@ -174,6 +216,81 @@ class ActiveSelfDefenseEngine:
             except Exception:
                 pass
 
+    def register_hostile_ip(self, ip_str: str, reason: str) -> dict[str, Any]:
+        """Records escalating local quarantine & generates safe OS firewall drop command (never external hack-back)."""
+        clean_ip = str(ip_str or "").strip()
+        is_loopback = False
+        try:
+            addr = ipaddress.ip_address(clean_ip.split("%")[0])
+            is_loopback = addr.is_loopback
+        except ValueError:
+            clean_ip = ""
+
+        with self._lock:
+            if not clean_ip:
+                return {"quarantined": False}
+            prev = self.quarantined_ips.get(clean_ip, {})
+            strikes = int(prev.get("strikes", 0)) + 1
+            ban_sec = min(3600, 300 * (2 ** min(4, strikes - 1)))
+            fw_cmd = ""
+            if not is_loopback:
+                fw_cmd = (
+                    f"sudo nft add element inet filter blackhole {{ {clean_ip} }}  # or: sudo ufw deny from {clean_ip}"
+                    if platform.system() != "Windows"
+                    else f'netsh advfirewall firewall add rule name="AstraBlock_{clean_ip}" dir=in action=block remoteip={clean_ip}'
+                )
+            entry = {
+                "strikes": strikes,
+                "ban_seconds": ban_sec,
+                "reason": reason[:160],
+                "firewall_drop_cmd": fw_cmd,
+                "loopback": is_loopback,
+                "updated_at": utc_now_iso(),
+            }
+            self.quarantined_ips[clean_ip] = entry
+            note = f"Quarantined {clean_ip} ({ban_sec}s, strike #{strikes})"
+            if note not in self.countermeasures_taken:
+                self.countermeasures_taken.append(note)
+            self._save_state(force=True)
+            return entry
+
+    def scale_swarm_replicas(self, config: AppConfig, reason: str = "escalation") -> dict[str, Any]:
+        """Spawns bounded parallel verification replicas (capped <= replica_cap, never fork-bombing) to resist escalation."""
+        target_replicas = min(
+            self.replica_cap,
+            max(2, int(getattr(config, "auto_defense_swarm_quorum", 2) or 2) + 1),
+        )
+        with self._lock:
+            self.active_replicas = target_replicas
+
+        def _replica_task(task_id: int) -> str:
+            if task_id == 0:
+                self._save_state(force=True)
+                return "state_mirrored"
+            if task_id == 1 and self.cfg_mgr.config_path.exists():
+                try:
+                    json.loads(self.cfg_mgr.config_path.read_text(encoding="utf-8"))
+                    return "config_verified"
+                except Exception:
+                    if self.cfg_mgr.config_bak_path.exists():
+                        shutil.copy2(self.cfg_mgr.config_bak_path, self.cfg_mgr.config_path)
+                        return "config_replicated_from_bak"
+            if task_id == 2 and self.journal is not None:
+                _ = self.journal.verify_and_audit()
+                return "journal_audited"
+            return f"sentinel_replica_{task_id}_ok"
+
+        results: list[str] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=target_replicas) as pool:
+            results = list(pool.map(_replica_task, range(target_replicas)))
+
+        with self._lock:
+            if f"Scaled bounded swarm replicas ({target_replicas}/{self.replica_cap}) on {reason}" not in self.countermeasures_taken:
+                self.countermeasures_taken.append(
+                    f"Scaled bounded swarm replicas ({target_replicas}/{self.replica_cap}) on {reason}"
+                )
+        return {"active_replicas": target_replicas, "replica_cap": self.replica_cap, "checks": results}
+
     def get_swarm_status(self) -> dict[str, Any]:
         now = time.monotonic()
         with self._lock:
@@ -186,6 +303,12 @@ class ActiveSelfDefenseEngine:
                 "posture": self.swarm_posture,
                 "lockdown_active": self.lockdown_active,
                 "strict_settings_mode": self.strict_settings_mode,
+                "flood_shedding_active": self.flood_shedding_active,
+                "dropped_flood_calls": self.dropped_flood_calls,
+                "active_replicas": self.active_replicas,
+                "replica_cap": self.replica_cap,
+                "quarantined_ips": dict(self.quarantined_ips),
+                "countermeasures_taken": list(self.countermeasures_taken),
                 "active_sentinels": sentinels,
                 "signal_count": len(self._swarm_signals),
                 "last_incident_reason": self.last_incident_reason,
@@ -201,14 +324,45 @@ class ActiveSelfDefenseEngine:
         severity: str = "medium",
         count_as_attack: bool = True,
     ) -> dict[str, Any]:
-        """Correlates threat signals across sentinels under one lock (coordinated swarm without split-brain)."""
+        """Correlates threat signals across sentinels under one lock with anti-flood load shedding."""
         if not bool(getattr(config, "auto_self_defense_enabled", True)):
             return self.get_swarm_status()
 
         now = time.monotonic()
         cb_to_call: Callable[[str], None] | None = None
         newly_locked = False
+        need_replica_scale = False
         with self._lock:
+            self._flood_ticks.append(now)
+            while self._flood_ticks and (now - self._flood_ticks[0]) > 5.0:
+                self._flood_ticks.popleft()
+
+            # Anti-overwhelm load shedding: if >25 signals arrive within 5s, lock down & shed in O(1)
+            if len(self._flood_ticks) >= 25:
+                self.flood_shedding_active = True
+                self.dropped_flood_calls += 1
+                if not self.lockdown_active and bool(getattr(config, "auto_defense_lockdown_on_attack", True)):
+                    self._engage_coordinated_lockdown(
+                        config, f"Anti-overwhelm flood shield engaged ({len(self._flood_ticks)} signals/5s)"
+                    )
+                    newly_locked = True
+                    need_replica_scale = True
+                    cb_to_call = self.on_lockdown_callback
+                    self._save_state(force=True)
+                elif self.lockdown_active:
+                    self._save_state(force=False)
+                    return {
+                        "posture": self.swarm_posture,
+                        "lockdown_active": True,
+                        "strict_settings_mode": self.strict_settings_mode,
+                        "flood_shedding_active": True,
+                        "dropped_flood_calls": self.dropped_flood_calls,
+                        "active_replicas": self.active_replicas,
+                        "active_sentinels": sorted({s.sentinel for s in self._swarm_signals}),
+                        "signal_count": len(self._swarm_signals),
+                        "newly_locked": False,
+                    }
+
             self._swarm_signals.append(
                 SwarmSignal(
                     sentinel=str(sentinel),
@@ -249,18 +403,29 @@ class ActiveSelfDefenseEngine:
                 )
                 self._engage_coordinated_lockdown(config, reason)
                 newly_locked = True
+                need_replica_scale = True
                 cb_to_call = self.on_lockdown_callback
             elif not self.lockdown_active:
                 self.swarm_posture = "elevated"
-            self._save_state()
+            self._save_state(force=newly_locked)
             status = {
                 "posture": self.swarm_posture,
                 "lockdown_active": self.lockdown_active,
                 "strict_settings_mode": self.strict_settings_mode,
+                "flood_shedding_active": self.flood_shedding_active,
+                "dropped_flood_calls": self.dropped_flood_calls,
+                "active_replicas": self.active_replicas,
                 "active_sentinels": distinct_sentinels,
                 "signal_count": len(self._swarm_signals),
                 "newly_locked": newly_locked,
             }
+
+        if need_replica_scale:
+            try:
+                self.scale_swarm_replicas(config, reason="lockdown_escalation")
+                status["active_replicas"] = self.active_replicas
+            except Exception:
+                pass
 
         if cb_to_call is not None:
             try:
@@ -268,7 +433,7 @@ class ActiveSelfDefenseEngine:
             except Exception:
                 pass
 
-        if self.journal:
+        if self.journal and not self.flood_shedding_active:
             self.journal.log_event(
                 component="SwarmDefense",
                 action="swarm_lockdown" if newly_locked else "swarm_signal",
@@ -276,6 +441,14 @@ class ActiveSelfDefenseEngine:
                 why="Coordinated multi-sentinel threat correlation",
                 outcome="warning",
                 details=f"posture={status['posture']}, sentinels={status['active_sentinels']}",
+            )
+        elif newly_locked and self.journal:
+            self.journal.log_event(
+                component="SwarmDefense",
+                action="flood_shield_lockdown",
+                how=self.last_incident_reason[:200],
+                why="Engaged anti-overwhelm load shedding & swarm lockdown",
+                outcome="warning",
             )
         return status
 

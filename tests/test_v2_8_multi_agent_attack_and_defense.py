@@ -285,3 +285,60 @@ def test_coordinated_defense_swarm_quorum_and_anti_chaos(tmp_path: Path) -> None
     loaded = cm.load()
     assert loaded.hermes_permission_level == "read_only"
 
+
+def test_swarm_anti_overwhelm_bounded_replication_and_local_countermeasures(tmp_path: Path) -> None:
+    """Verifies anti-overwhelm load shedding, bounded replica scaling (no fork-bomb), shadow self-repair & credential rotation."""
+    cm = ConfigManager(base_dir=tmp_path)
+    j = ForensicJournal(cm)
+    cfg = AppConfig()
+    cfg.hermes_permission_level = "standard_user"
+    cfg.hermes_allow_shell = True
+    cfg.auto_self_defense_enabled = True
+    cfg.auto_defense_lockdown_on_attack = True
+    cfg.auto_defense_swarm_mode = True
+    cfg.auto_defense_swarm_quorum = 2
+    cm.save(cfg)
+
+    asd = ActiveSelfDefenseEngine(cm, j)
+
+    # 1. Flood storm (>35 rapid attacks in <1s) -> triggers flood shedding + bounded replica scaling
+    for i in range(40):
+        asd.report_swarm_signal("ai_sentinel", "flood_attack", f"flood_{i}", cfg, severity="high")
+
+    sw = asd.get_swarm_status()
+    assert sw["lockdown_active"] is True
+    assert sw["flood_shedding_active"] is True
+    assert sw["dropped_flood_calls"] >= 10
+    assert 2 <= sw["active_replicas"] <= sw["replica_cap"]
+    assert sw["replica_cap"] == 4  # Never unbounded fork-bomb
+
+    # 2. If primary active_defense_state.json is deleted/corrupted by an attacker, replica backup restores it
+    asd.state_path.write_text("{CORRUPTED", encoding="utf-8")
+    asd_reloaded = ActiveSelfDefenseEngine(cm, j)
+    assert asd_reloaded.lockdown_active is True
+    assert json.loads(asd_reloaded.state_path.read_text(encoding="utf-8"))["lockdown_active"] is True
+
+    # 3. Local countermeasures: hostile external IP gets exponential quarantine + local firewall rule preview (never loopback)
+    q1 = asd.register_hostile_ip("203.0.113.55", "PIN brute-force flood")
+    q2 = asd.register_hostile_ip("203.0.113.55", "Continued hammering")
+    assert q1["ban_seconds"] == 300
+    assert q2["ban_seconds"] == 600
+    assert q2["loopback"] is False
+    assert "203.0.113.55" in q2["firewall_drop_cmd"]
+
+    # 4. AstraBeam burst flood limiter + credential scorched-earth rotation
+    srv = AstraBeamServer(j, host="127.0.0.1", port=0, pin="123456", tailscale_only=False, tls_enabled=False)
+    tok = srv.issue_token("127.0.0.1")
+    assert srv.verify_token(tok, "127.0.0.1") is True
+    old_pin = srv.pin
+    revoked, new_pin = srv.rotate_credentials_on_attack()
+    assert revoked == 1
+    assert srv.verify_token(tok, "127.0.0.1") is False
+    assert new_pin != old_pin and len(new_pin) == 6
+    # Burst of 26 unauthenticated hits triggers flood quarantine
+    blocked_now = False
+    for _ in range(26):
+        blocked_now, _ = srv.check_flood_or_lockout("198.51.100.77", is_sensitive_or_unauth=True)
+    assert blocked_now is True
+
+

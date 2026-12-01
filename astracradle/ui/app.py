@@ -5382,7 +5382,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             )
             st = defense.report_swarm_signal("network_sentinel", sig_kind, detail, self.config_obj, severity="high")
             if st.get("lockdown_active") and getattr(self, "_astrabeam_server", None) is not None:
-                self._astrabeam_server.revoke_all_tokens()
+                self._astrabeam_server.rotate_credentials_on_attack()
 
         srv = AstraBeamServer(
             self.journal,

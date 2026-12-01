@@ -1405,6 +1405,8 @@ class AstraBeamServer:
         self._tokens: dict[str, tuple[str, float]] = {}  # token -> (client_ip, expires_at)
         self._failed_attempts: dict[str, list[float]] = {}
         self._locked_until: dict[str, float] = {}
+        self._lockout_strikes: dict[str, int] = {}
+        self._rate_hits: dict[str, list[float]] = {}
         self._clipboard_text: str = ""
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -1497,18 +1499,83 @@ class AstraBeamServer:
         now = time.time()
         return now < self._locked_until.get(client_ip, 0.0)
 
+    def check_flood_or_lockout(self, client_ip: str, *, is_sensitive_or_unauth: bool = False) -> tuple[bool, int]:
+        """Detects burst floods and applies exponential local quarantine (never external hack-back)."""
+        now = time.time()
+        until = self._locked_until.get(client_ip, 0.0)
+        if now < until:
+            # Hammering while already locked out escalates the local ban duration exponentially
+            hits = [t for t in self._rate_hits.get(client_ip, []) if (now - t) < 5.0]
+            hits.append(now)
+            self._rate_hits[client_ip] = hits[-64:]
+            if len(hits) >= 8:
+                strikes = min(5, self._lockout_strikes.get(client_ip, 1) + 1)
+                self._lockout_strikes[client_ip] = strikes
+                ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
+                self._locked_until[client_ip] = now + ban_sec
+                return True, ban_sec
+            return True, max(1, int(until - now))
+
+        if not is_sensitive_or_unauth:
+            return False, 0
+
+        hits = [t for t in self._rate_hits.get(client_ip, []) if (now - t) < 5.0]
+        hits.append(now)
+        self._rate_hits[client_ip] = hits[-64:]
+        if len(hits) >= 25:
+            strikes = min(5, self._lockout_strikes.get(client_ip, 0) + 1)
+            self._lockout_strikes[client_ip] = strikes
+            ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
+            self._locked_until[client_ip] = now + ban_sec
+            if self.journal:
+                self.journal.log_event(
+                    "AstraBeamSecurity",
+                    "flood_lockout",
+                    f"Quarantined flooding IP {client_ip} for {ban_sec}s ({len(hits)} req/5s)",
+                    "Anti-overwhelm burst protection triggered",
+                    "warning",
+                )
+            if self.swarm_signal_handler:
+                try:
+                    self.swarm_signal_handler(
+                        "flood_overwhelm",
+                        f"Quarantined flooding IP {client_ip} for {ban_sec}s",
+                    )
+                except Exception:
+                    pass
+            return True, ban_sec
+        return False, 0
+
+    def rotate_credentials_on_attack(self) -> tuple[int, str]:
+        """Scorched-earth local defense: revokes all tokens, rotates HMAC secret and PIN."""
+        revoked = self.revoke_all_tokens()
+        self._secret = secrets.token_bytes(32)
+        self.pin = f"{secrets.randbelow(900000) + 100000}"
+        if self.journal:
+            self.journal.log_event(
+                "AstraBeamSecurity",
+                "credential_rotation",
+                f"Revoked {revoked} token(s), rotated HMAC secret and pairing PIN",
+                "Swarm lockdown credential rotation",
+                "warning",
+            )
+        return revoked, self.pin
+
     def record_failed_pin(self, client_ip: str) -> bool:
         now = time.time()
         recent = [t for t in self._failed_attempts.get(client_ip, []) if (now - t) < 300.0]
         recent.append(now)
         self._failed_attempts[client_ip] = recent
         if len(recent) >= self.max_failed_pins:
-            self._locked_until[client_ip] = now + self.lockout_seconds
+            strikes = min(5, self._lockout_strikes.get(client_ip, 0) + 1)
+            self._lockout_strikes[client_ip] = strikes
+            ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
+            self._locked_until[client_ip] = now + ban_sec
             if self.journal:
                 self.journal.log_event(
                     "AstraBeamSecurity",
                     "pin_lockout",
-                    f"Locked out {client_ip} for {self.lockout_seconds}s after {len(recent)} failed PIN attempts",
+                    f"Locked out {client_ip} for {ban_sec}s after {len(recent)} failed PIN attempts",
                     "Brute-force protection triggered",
                     "warning",
                 )
@@ -1516,7 +1583,7 @@ class AstraBeamServer:
                 try:
                     self.swarm_signal_handler(
                         "pin_brute_force",
-                        f"Locked out {client_ip} after {len(recent)} failed PIN attempts",
+                        f"Locked out {client_ip} for {ban_sec}s after {len(recent)} failed PIN attempts",
                     )
                 except Exception:
                     pass
@@ -1781,11 +1848,19 @@ class AstraBeamServer:
                 if not self._check_tailscale_acl():
                     return
                 cip = self._client_ip()
-                if server_ref.is_ip_locked_out(cip):
-                    self._send_json(429, {"ok": False, "error": "Too many failed attempts; IP temporarily locked out."})
-                    return
                 parsed = urllib.parse.urlparse(self.path)
                 qs = urllib.parse.parse_qs(parsed.query)
+                has_valid_tok = server_ref.verify_token(self._authed_token(qs), cip)
+                blocked, retry_sec = server_ref.check_flood_or_lockout(
+                    cip, is_sensitive_or_unauth=(not has_valid_tok)
+                )
+                if blocked:
+                    self.close_connection = True
+                    self._send_json(
+                        429,
+                        {"ok": False, "error": f"Too many requests; IP quarantined for {retry_sec}s."},
+                    )
+                    return
                 if parsed.path in ("/", "/watch", "/iphone", "/ipad", "/mobile"):
                     if parsed.path == "/watch":
                         html_doc = _WATCH_VIEWER_HTML
@@ -1963,6 +2038,17 @@ class AstraBeamServer:
                 if not self._check_tailscale_acl():
                     return
                 cip = self._client_ip()
+                has_valid_tok = server_ref.verify_token(self._authed_token(), cip)
+                blocked, retry_sec = server_ref.check_flood_or_lockout(
+                    cip, is_sensitive_or_unauth=(not has_valid_tok)
+                )
+                if blocked:
+                    self.close_connection = True
+                    self._send_json(
+                        429,
+                        {"ok": False, "error": f"Too many requests; IP quarantined for {retry_sec}s."},
+                    )
+                    return
                 length = min(65536, int(self.headers.get("Content-Length", "0") or 0))
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 try:
