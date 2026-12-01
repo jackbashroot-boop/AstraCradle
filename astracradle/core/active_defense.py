@@ -13,7 +13,7 @@ import shutil
 import stat
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from .config import AppConfig, ConfigManager
 from .journal import ForensicJournal
@@ -64,6 +64,15 @@ class DefenseDecision:
 
 
 @dataclass
+class SwarmSignal:
+    sentinel: str  # ai_sentinel | network_sentinel | settings_sentinel | hardware_sentinel
+    signal_kind: str
+    detail: str
+    severity: str  # low | medium | high
+    timestamp_mono: float = field(default_factory=time.monotonic)
+
+
+@dataclass
 class SystemDefenseReport:
     ok: bool
     lockdown_active: bool
@@ -74,20 +83,31 @@ class SystemDefenseReport:
     config_healed: bool = False
     sunshine_upnp_hardened: bool = False
     badusb_suspicious: list[str] = field(default_factory=list)
+    swarm_posture: str = "normal"  # normal | elevated | lockdown
+    active_sentinels: list[str] = field(default_factory=list)
     summary: str = ""
     updated_at: str = field(default_factory=utc_now_iso)
 
 
 class ActiveSelfDefenseEngine:
-    """Detects hostile AI/network/filesystem attacks and automatically protects AstraCradle and the host."""
+    """Detects hostile AI/network/filesystem attacks and coordinates a multi-sentinel defense swarm."""
 
-    def __init__(self, cfg_mgr: ConfigManager, journal: ForensicJournal | None = None) -> None:
+    def __init__(
+        self,
+        cfg_mgr: ConfigManager,
+        journal: ForensicJournal | None = None,
+        on_lockdown_callback: Callable[[str], None] | None = None,
+    ) -> None:
         self.cfg_mgr = cfg_mgr
         self.journal = journal
+        self.on_lockdown_callback = on_lockdown_callback
         self.state_path = cfg_mgr.state_dir / "active_defense_state.json"
         self._lock = threading.RLock()
         self._recent_attacks: deque[float] = deque(maxlen=64)
+        self._swarm_signals: deque[SwarmSignal] = deque(maxlen=64)
         self.lockdown_active: bool = False
+        self.swarm_posture: str = "normal"
+        self.strict_settings_mode: bool = False
         self.last_incident_reason: str = ""
         self._load_state()
 
@@ -98,6 +118,8 @@ class ActiveSelfDefenseEngine:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 self.lockdown_active = bool(raw.get("lockdown_active", False))
+                self.swarm_posture = str(raw.get("swarm_posture") or ("lockdown" if self.lockdown_active else "normal"))
+                self.strict_settings_mode = bool(raw.get("strict_settings_mode", self.lockdown_active))
                 self.last_incident_reason = str(raw.get("last_incident_reason") or "")
         except Exception:
             pass
@@ -107,6 +129,9 @@ class ActiveSelfDefenseEngine:
             self.cfg_mgr.ensure_directories()
             payload = {
                 "lockdown_active": self.lockdown_active,
+                "swarm_posture": self.swarm_posture,
+                "strict_settings_mode": self.strict_settings_mode,
+                "active_sentinels": sorted({s.sentinel for s in self._swarm_signals}),
                 "last_incident_reason": self.last_incident_reason,
                 "recent_attack_count": len(self._recent_attacks),
                 "updated_at": utc_now_iso(),
@@ -120,56 +145,150 @@ class ActiveSelfDefenseEngine:
     def clear_lockdown(self, config: AppConfig | None = None) -> tuple[bool, str]:
         with self._lock:
             self.lockdown_active = False
+            self.swarm_posture = "normal"
+            self.strict_settings_mode = False
             self._recent_attacks.clear()
+            self._swarm_signals.clear()
             self.last_incident_reason = ""
             self._save_state()
         if self.journal:
             self.journal.log_event(
                 component="ActiveSelfDefense",
                 action="clear_lockdown",
-                how="Cleared active defense lockdown state",
+                how="Cleared active defense & swarm lockdown state",
                 why="User explicitly reset tripwire after inspecting blocked incidents",
                 outcome="ok",
             )
-        return True, "Active defense lockdown cleared."
+        return True, "Active defense & swarm lockdown cleared."
 
-    def _record_blocked_attack(self, config: AppConfig, reason: str) -> tuple[bool, int]:
+    def _engage_coordinated_lockdown(self, config: AppConfig, reason: str) -> None:
+        self.lockdown_active = True
+        self.swarm_posture = "lockdown"
+        self.strict_settings_mode = True
+        self.last_incident_reason = reason
+        if getattr(config, "hermes_permission_level", "safe_user") != "read_only":
+            config.hermes_permission_level = "read_only"
+            config.hermes_allow_shell = False
+            try:
+                self.cfg_mgr.save(config)
+            except Exception:
+                pass
+
+    def get_swarm_status(self) -> dict[str, Any]:
         now = time.monotonic()
         with self._lock:
-            self._recent_attacks.append(now)
-            # Prune events older than 120s
-            while self._recent_attacks and (now - self._recent_attacks[0]) > 120.0:
-                self._recent_attacks.popleft()
-            cnt = len(self._recent_attacks)
+            while self._swarm_signals and (now - self._swarm_signals[0].timestamp_mono) > 120.0:
+                self._swarm_signals.popleft()
+            sentinels = sorted({s.sentinel for s in self._swarm_signals})
+            if not self.lockdown_active:
+                self.swarm_posture = "elevated" if self._swarm_signals else "normal"
+            return {
+                "posture": self.swarm_posture,
+                "lockdown_active": self.lockdown_active,
+                "strict_settings_mode": self.strict_settings_mode,
+                "active_sentinels": sentinels,
+                "signal_count": len(self._swarm_signals),
+                "last_incident_reason": self.last_incident_reason,
+            }
+
+    def report_swarm_signal(
+        self,
+        sentinel: str,
+        signal_kind: str,
+        detail: str,
+        config: AppConfig,
+        *,
+        severity: str = "medium",
+        count_as_attack: bool = True,
+    ) -> dict[str, Any]:
+        """Correlates threat signals across sentinels under one lock (coordinated swarm without split-brain)."""
+        if not bool(getattr(config, "auto_self_defense_enabled", True)):
+            return self.get_swarm_status()
+
+        now = time.monotonic()
+        cb_to_call: Callable[[str], None] | None = None
+        newly_locked = False
+        with self._lock:
+            self._swarm_signals.append(
+                SwarmSignal(
+                    sentinel=str(sentinel),
+                    signal_kind=str(signal_kind),
+                    detail=str(detail)[:220],
+                    severity=str(severity),
+                    timestamp_mono=now,
+                )
+            )
+            while self._swarm_signals and (now - self._swarm_signals[0].timestamp_mono) > 120.0:
+                self._swarm_signals.popleft()
+
+            if count_as_attack:
+                self._recent_attacks.append(now)
+                while self._recent_attacks and (now - self._recent_attacks[0]) > 120.0:
+                    self._recent_attacks.popleft()
+
+            distinct_sentinels = sorted({s.sentinel for s in self._swarm_signals})
+            swarm_on = bool(getattr(config, "auto_defense_swarm_mode", True))
+            try:
+                quorum = max(1, min(4, int(getattr(config, "auto_defense_swarm_quorum", 2) or 2)))
+            except (TypeError, ValueError):
+                quorum = 2
             try:
                 thresh = max(2, int(getattr(config, "auto_defense_tripwire_threshold", 5) or 5))
             except (TypeError, ValueError):
                 thresh = 5
 
-            triggered_lockdown = False
-            if bool(getattr(config, "auto_defense_lockdown_on_attack", True)) and cnt >= thresh:
-                self.lockdown_active = True
-                self.last_incident_reason = reason
-                if getattr(config, "hermes_permission_level", "safe_user") != "read_only":
-                    config.hermes_permission_level = "read_only"
-                    config.hermes_allow_shell = False
-                    try:
-                        self.cfg_mgr.save(config)
-                    except Exception:
-                        pass
-                triggered_lockdown = True
+            should_lock = bool(getattr(config, "auto_defense_lockdown_on_attack", True)) and (
+                (swarm_on and len(distinct_sentinels) >= quorum)
+                or len(self._recent_attacks) >= thresh
+            )
+            if should_lock and not self.lockdown_active:
+                reason = (
+                    f"Swarm consensus ({'+'.join(distinct_sentinels)}): {detail}"
+                    if (swarm_on and len(distinct_sentinels) >= quorum)
+                    else detail
+                )
+                self._engage_coordinated_lockdown(config, reason)
+                newly_locked = True
+                cb_to_call = self.on_lockdown_callback
+            elif not self.lockdown_active:
+                self.swarm_posture = "elevated"
             self._save_state()
+            status = {
+                "posture": self.swarm_posture,
+                "lockdown_active": self.lockdown_active,
+                "strict_settings_mode": self.strict_settings_mode,
+                "active_sentinels": distinct_sentinels,
+                "signal_count": len(self._swarm_signals),
+                "newly_locked": newly_locked,
+            }
+
+        if cb_to_call is not None:
+            try:
+                cb_to_call(self.last_incident_reason)
+            except Exception:
+                pass
 
         if self.journal:
             self.journal.log_event(
-                component="ActiveSelfDefense",
-                action="lockdown_engaged" if triggered_lockdown else "attack_blocked",
-                how=reason[:220],
-                why="Automatic host & self-protection against hostile command, path, or repeated abuse",
+                component="SwarmDefense",
+                action="swarm_lockdown" if newly_locked else "swarm_signal",
+                how=f"[{sentinel}:{signal_kind}] {detail[:180]}",
+                why="Coordinated multi-sentinel threat correlation",
                 outcome="warning",
-                details=f"recent_attacks={cnt}, lockdown={self.lockdown_active}",
+                details=f"posture={status['posture']}, sentinels={status['active_sentinels']}",
             )
-        return triggered_lockdown, cnt
+        return status
+
+    def _record_blocked_attack(self, config: AppConfig, reason: str, sentinel: str = "ai_sentinel") -> tuple[bool, int]:
+        st = self.report_swarm_signal(
+            sentinel,
+            "blocked_attack",
+            reason,
+            config,
+            severity="high",
+            count_as_attack=True,
+        )
+        return bool(st.get("newly_locked")), len(self._recent_attacks)
 
     def inspect_and_guard_tool_call(
         self,
@@ -441,8 +560,24 @@ class ActiveSelfDefenseEngine:
                 outcome="ok",
             )
 
+        # Report swarm signals for any detected filesystem/network/hardware anomalies
+        if config_healed:
+            self.report_swarm_signal(
+                "settings_sentinel", "config_corrupted_healed", "Corrupted config.json auto-restored from .bak", config, count_as_attack=False
+            )
+        if any("hosts hijack" in w.lower() for w in warnings):
+            self.report_swarm_signal(
+                "settings_sentinel", "hosts_hijack", "External /etc/hosts hijack detected", config, severity="high", count_as_attack=True
+            )
+        if badusb_hits:
+            self.report_swarm_signal(
+                "hardware_sentinel", "badusb_hid", f"Suspicious HID/BadUSB: {', '.join(badusb_hits[:2])}", config, severity="high", count_as_attack=True
+            )
+
+        sw = self.get_swarm_status()
         summary = (
             f"Active Defense: {'LOCKDOWN' if self.lockdown_active else 'PROTECTING'} · "
+            f"Swarm {str(sw['posture']).upper()} ({len(sw['active_sentinels'])} sentinel(s)) · "
             f"{len(actions)} auto-fix(es) · {len(warnings)} warning(s) · "
             f"{len(self._recent_attacks)} recent blocked attempt(s)"
         )
@@ -456,5 +591,7 @@ class ActiveSelfDefenseEngine:
             config_healed=config_healed,
             sunshine_upnp_hardened=upnp_hardened,
             badusb_suspicious=badusb_hits,
+            swarm_posture=str(sw["posture"]),
+            active_sentinels=list(sw["active_sentinels"]),
             summary=summary,
         )

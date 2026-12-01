@@ -60,6 +60,8 @@ def handle_network_tool(
     if name == "astra_self_defense":
         act = str(args.get("action") or "status").strip().lower()
         defense = mgr.get_active_defense()
+        if act == "swarm_status":
+            return {"ok": True, **defense.get_swarm_status()}
         if act == "clear_lockdown":
             if perm == "read_only" and not defense.lockdown_active:
                 return {"ok": False, "blocked": True, "error": "Blocked by Read-Only mode."}
@@ -69,6 +71,8 @@ def handle_network_tool(
         return {
             "ok": rep.ok,
             "lockdown_active": rep.lockdown_active,
+            "swarm_posture": rep.swarm_posture,
+            "active_sentinels": rep.active_sentinels,
             "summary": rep.summary,
             "actions_taken": rep.actions_taken,
             "warnings": rep.warnings,

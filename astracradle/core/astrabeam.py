@@ -1381,6 +1381,7 @@ class AstraBeamServer:
         watch_summary_provider: Callable[[], dict[str, Any]] | None = None,
         watch_action_handler: Callable[[str, str], tuple[bool, str]] | None = None,
         ai_ask_handler: Callable[[str], tuple[bool, str]] | None = None,
+        swarm_signal_handler: Callable[[str, str], None] | None = None,
     ) -> None:
         self.journal = journal
         self.bind_host = host
@@ -1398,6 +1399,7 @@ class AstraBeamServer:
         self.watch_summary_provider = watch_summary_provider
         self.watch_action_handler = watch_action_handler
         self.ai_ask_handler = ai_ask_handler
+        self.swarm_signal_handler = swarm_signal_handler
 
         self._secret = secrets.token_bytes(32)
         self._tokens: dict[str, tuple[str, float]] = {}  # token -> (client_ip, expires_at)
@@ -1510,6 +1512,14 @@ class AstraBeamServer:
                     "Brute-force protection triggered",
                     "warning",
                 )
+            if self.swarm_signal_handler:
+                try:
+                    self.swarm_signal_handler(
+                        "pin_brute_force",
+                        f"Locked out {client_ip} after {len(recent)} failed PIN attempts",
+                    )
+                except Exception:
+                    pass
             return True
         return False
 

@@ -5372,6 +5372,18 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self.config_obj.astrabeam_tls_enabled = bool(tls_enabled)
         self.config_obj.astrabeam_pin = pin_str.strip()
         self.cfg_mgr.save(self.config_obj)
+        def _on_astrabeam_swarm_signal(sig_kind: str, detail: str) -> None:
+            from ..core.active_defense import ActiveSelfDefenseEngine
+
+            defense = (
+                self.hermes_mgr.get_active_defense()
+                if getattr(self, "hermes_mgr", None) is not None
+                else ActiveSelfDefenseEngine(self.cfg_mgr, self.journal)
+            )
+            st = defense.report_swarm_signal("network_sentinel", sig_kind, detail, self.config_obj, severity="high")
+            if st.get("lockdown_active") and getattr(self, "_astrabeam_server", None) is not None:
+                self._astrabeam_server.revoke_all_tokens()
+
         srv = AstraBeamServer(
             self.journal,
             host=bind_ip,
@@ -5387,6 +5399,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             watch_summary_provider=self._watch_summary_payload,
             watch_action_handler=self._watch_action_dispatch,
             ai_ask_handler=self._astrabeam_ai_ask,
+            swarm_signal_handler=_on_astrabeam_swarm_signal,
         )
         ok, msg = srv.start()
         if ok:

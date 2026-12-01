@@ -468,6 +468,8 @@ class AppConfig:
     auto_self_defense_enabled: bool = True
     auto_defense_lockdown_on_attack: bool = True
     auto_defense_tripwire_threshold: int = 5
+    auto_defense_swarm_mode: bool = True
+    auto_defense_swarm_quorum: int = 2
     wifi_mesh_uplink: str = ""
     wifi_mesh_ssid: str = "AstraMesh-Array"
     wifi_mesh_band: str = "5 GHz"
@@ -940,6 +942,9 @@ class ConfigManager:
         filtered["auto_defense_tripwire_threshold"] = _safe_int(
             filtered.get("auto_defense_tripwire_threshold"), defaults.auto_defense_tripwire_threshold, 2, 50
         )
+        filtered["auto_defense_swarm_quorum"] = _safe_int(
+            filtered.get("auto_defense_swarm_quorum"), defaults.auto_defense_swarm_quorum, 1, 4
+        )
         for bool_k in (
             "dual_link_enabled",
             "dual_link_prefer_ethernet",
@@ -949,6 +954,7 @@ class ConfigManager:
             "stream_opt_udp_buffers",
             "auto_self_defense_enabled",
             "auto_defense_lockdown_on_attack",
+            "auto_defense_swarm_mode",
         ):
             if bool_k in filtered and not isinstance(filtered[bool_k], bool):
                 filtered[bool_k] = getattr(defaults, bool_k)

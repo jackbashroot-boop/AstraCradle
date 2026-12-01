@@ -876,7 +876,7 @@ def _cached_base_tool_schemas() -> tuple[dict[str, Any], ...]:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["status", "sweep", "clear_lockdown"]},
+                        "action": {"type": "string", "enum": ["status", "sweep", "swarm_status", "clear_lockdown"]},
                     },
                     "required": ["action"],
                 },
