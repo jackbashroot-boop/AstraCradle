@@ -1,9 +1,11 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct WatchSummary: Decodable {
     let ok: Bool
     let hostname: String?
+    let build_version: String?
     let health_score: Int?
     let cpu_percent: Double?
     let mem_percent: Double?
@@ -17,6 +19,23 @@ struct WatchSummary: Decodable {
     let wifi_channel: Int?
 }
 
+struct ZipDownloadDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.zip] }
+    var data: Data
+
+    init(data: Data = Data()) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        self.data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
 @MainActor
 final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
     @Published var host: String = UserDefaults.standard.string(forKey: "astra_host") ?? ""
@@ -24,12 +43,16 @@ final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
     @Published var token: String = UserDefaults.standard.string(forKey: "astra_token") ?? ""
     @Published var summary: WatchSummary?
     @Published var lastMessage: String = ""
+    @Published var aiReply: String = "Ask Stephen AI on your PC to inspect issues, optimize Sunshine/Moonlight, or suggest improvements."
     @Published var currentFrame: UIImage?
     @Published var isStreaming: Bool = false
+    @Published var pendingExportZip: ZipDownloadDocument?
+    @Published var pendingExportName: String = "AstraCradle-source.zip"
+    @Published var showExporter: Bool = false
 
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 6
+        cfg.timeoutIntervalForRequest = 12
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }()
 
@@ -122,6 +145,44 @@ final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
             await refreshSummary()
         } catch {
             lastMessage = "Action error: \(error.localizedDescription)"
+        }
+    }
+
+    func askStephen(_ prompt: String) async {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !token.isEmpty, let url = URL(string: "\(baseURL)/api/ipad/ask") else { return }
+        aiReply = "Thinking on PC..."
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(token, forHTTPHeaderField: "X-AstraBeam-Token")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["prompt": trimmed])
+        do {
+            let (data, _) = try await session.data(for: req)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                aiReply = (obj["reply"] as? String) ?? (obj["error"] as? String) ?? "No reply."
+            }
+        } catch {
+            aiReply = "Stephen AI error: \(error.localizedDescription)"
+        }
+    }
+
+    func downloadBundle(kind: String, suggestedName: String) async {
+        guard !token.isEmpty, let url = URL(string: "\(baseURL)/api/download/\(kind)") else { return }
+        var req = URLRequest(url: url)
+        req.setValue(token, forHTTPHeaderField: "X-AstraBeam-Token")
+        do {
+            let (data, resp) = try await session.data(for: req)
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                lastMessage = "Download failed (HTTP \(http.statusCode))."
+                return
+            }
+            pendingExportName = suggestedName
+            pendingExportZip = ZipDownloadDocument(data: data)
+            showExporter = true
+            lastMessage = "Downloaded \(suggestedName) (\(data.count / 1024) KB) — save to iPad Files."
+        } catch {
+            lastMessage = "Download failed: \(error.localizedDescription)"
         }
     }
 

@@ -577,3 +577,42 @@ def render_remote_beam_page(app: AstraCradleApp) -> None:
     b_ck = ctk.CTkButton(ck_row, text="Copy Live Cockpit URL", height=26, fg_color=p.bg_elevated, command=_copy_cockpit)
     b_ck.pack(side="right")
     attach_tooltip(b_ck, "Copies the authenticated /cockpit live telemetry dashboard URL for browser monitoring.", p)
+
+    # 7. iPad Studio App & Direct Astra Bundle Download Card
+    ipad_card = ctk.CTkFrame(
+        app.remote_beam_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12
+    )
+    ipad_card.pack(fill="x", pady=(4, 6))
+    best_host = ts.self_ip if (ts.running and ts.self_ip) else "127.0.0.1"
+    ipad_url = f"{srv_scheme}://{best_host}:{srv_port}/ipad"
+    ip_row = ctk.CTkFrame(ipad_card, fg_color="transparent")
+    ip_row.pack(fill="x", padx=14, pady=(10, 4))
+    ctk.CTkLabel(
+        ip_row,
+        text=f"iPad Studio App & Astra Downloader: {ipad_url}",
+        font=app.fonts["mono_small"],
+        text_color=p.accent_jade,
+    ).pack(side="left")
+
+    def _copy_ipad() -> None:
+        app._copy_text(ipad_url)
+        app.show_toast(f"Copied iPad Studio URL ({ipad_url}) — open in iPad Safari -> Share -> Add to Home Screen!")
+
+    b_ipad = ctk.CTkButton(
+        ip_row,
+        text="Copy iPad App URL",
+        height=26,
+        fg_color=p.accent_jade,
+        text_color="#071510",
+        font=app.fonts["small"],
+        command=_copy_ipad,
+    )
+    b_ipad.pack(side="right")
+    attach_tooltip(b_ipad, "Open on iPad Safari (Share -> Add to Home Screen) for Sunshine/Moonlight tuning, Stephen AI, and downloading Astra.", p)
+    ctk.CTkLabel(
+        ipad_card,
+        text="On your iPad: open this URL in Safari -> Share -> Add to Home Screen, or download AstraCradle-source.zip / Native iPad SwiftUI App inside 'Improve & Get Astra'.",
+        font=app.fonts["caption"],
+        text_color=p.text_muted,
+        anchor="w",
+    ).pack(fill="x", padx=14, pady=(0, 10))

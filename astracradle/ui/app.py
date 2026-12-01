@@ -5254,6 +5254,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         sm = SunshineMoonlightBridge.inspect(ts)
         return {
             "hostname": snap.hostname if snap else platform.node(),
+            "build_version": __version__,
             "health_score": rep.health_score if rep else 94,
             "cpu_percent": round(snap.cpu_percent, 1) if snap else 0.0,
             "mem_percent": round(snap.mem_percent, 1) if snap else 0.0,
@@ -5282,6 +5283,43 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         if action == "restart_sunshine":
             _, msg_s = SunshineMoonlightBridge.start_or_restart_sunshine()
             return True, msg_s
+        if action == "optimize_sunshine_ipad":
+            ok_s, msg_s = SunshineMoonlightBridge.optimize_sunshine_for_ipad()
+            return ok_s, msg_s
+        if action in ("audit_stream_paths", "optimize_stream_tailscale", "optimize_stream_lan"):
+            if getattr(self, "stream_optimizer", None) is None:
+                return False, "Stream Optimizer module is not enabled in this build."
+            if action == "audit_stream_paths":
+                aud = self.stream_optimizer.audit_connections(self.config_obj, probe_endpoints=False)
+                return aud.ok, aud.summary
+            prof = "tailscale_direct" if action == "optimize_stream_tailscale" else "lan_4k120"
+            self.config_obj.stream_opt_profile = prof
+            if prof == "tailscale_direct":
+                self.config_obj.stream_opt_mtu_safe_tailscale = True
+            self.cfg_mgr.save(self.config_obj)
+            res = self.stream_optimizer.apply_sunshine_optimization(self.config_obj, profile_key=prof)
+            return res.ok, res.summary
+        if action == "self_defense_sweep":
+            from ..core.active_defense import ActiveSelfDefenseEngine
+
+            asd = ActiveSelfDefenseEngine(self.cfg_mgr, self.journal)
+            rep_d = asd.protect_self_and_system(self.config_obj, auto_protect=True)
+            return rep_d.ok, rep_d.summary
+        if action == "self_heal_check":
+            events, _ = self.self_heal.run_full_self_heal(self._active_adapter(), self.config_obj)
+            rep_cnt = sum(1 for e in events if e.repaired_automatically)
+            return True, f"Self-Heal verified {len(events)} invariants ({rep_cnt} auto-repaired)."
+        if action == "scan_reload_settings":
+            ok_rel, _, scan_rep = self.settings_profile.scan_and_reload_after_update(
+                self.config_obj, force=True, keep_startup_reload_marker=False
+            )
+            return ok_rel, f"Settings pre-load scan: {scan_rep.summary()}"
+        if action == "update_astra_github":
+            repo_root = Path(__file__).resolve().parents[2]
+            ok_u, msg_u = self.updater.pull_from_github_and_update(self.config_obj, repo_dir=repo_root)
+            if ok_u and self._show_startup_popups:
+                self.after(500, self.restart_application)
+            return ok_u, msg_u
         if action == "switch_profile" and value in SITUATION_PROFILES:
             self._ui_queue.put(("switch_profile", value, None))
             return True, f"Switched PC profile -> {value}."
@@ -5292,6 +5330,17 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             self._ui_queue.put(("toggle_astrashield", None, None))
             return True, "Toggled AstraShield."
         return False, f"Unknown watch action '{action}'."
+
+    def _astrabeam_ai_ask(self, prompt: str) -> tuple[bool, str]:
+        if getattr(self, "hermes_mgr", None) is None:
+            return False, "Stephen AI (Hermes) module is not loaded in this build."
+        try:
+            res = self.hermes_mgr.run_prompt(prompt, self.config_obj, session_id="ipad_companion", max_turns=6)
+            if res.ok and res.reply:
+                return True, res.reply
+            return False, res.error or "Stephen AI did not return a reply."
+        except Exception as exc:
+            return False, f"Stephen AI error: {exc}"
 
     def _on_toggle_astrabeam_host(
         self, port_str: str, fps_str: str, pin_str: str, ts_only: bool, tls_enabled: bool = True
@@ -5337,6 +5386,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             lockout_seconds=int(getattr(self.config_obj, "astrabeam_lockout_seconds", 300)),
             watch_summary_provider=self._watch_summary_payload,
             watch_action_handler=self._watch_action_dispatch,
+            ai_ask_handler=self._astrabeam_ai_ask,
         )
         ok, msg = srv.start()
         if ok:

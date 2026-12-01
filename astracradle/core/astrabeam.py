@@ -23,6 +23,7 @@ from typing import Any, Callable
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 from .journal import ForensicJournal
 
@@ -838,6 +839,350 @@ setInterval(refreshSummary, 4000);
 """
 
 
+_IPAD_MANIFEST_JSON = json.dumps(
+    {
+        "name": "AstraCradle · iPad Studio & Moonlight Companion",
+        "short_name": "Astra iPad",
+        "start_url": "/ipad",
+        "display": "standalone",
+        "background_color": "#060a10",
+        "theme_color": "#0e1522",
+        "icons": [
+            {"src": "/apple-touch-icon.png", "sizes": "256x256", "type": "image/png", "purpose": "any maskable"}
+        ],
+    }
+)
+
+
+_IPAD_APP_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Astra iPad">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/ipad-manifest.webmanifest">
+<title>AstraCradle · iPad Studio & Moonlight Companion</title>
+<style>
+  :root{--bg:#060a10;--card:#0e1522;--elev:#152033;--line:#22324d;--cyan:#38bdf8;--jade:#34d399;--amber:#fbbf24;--coral:#fb7185;--txt:#eef4fa;--muted:#8da2b8}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui,sans-serif;overscroll-behavior:none}
+  .shell{display:flex;flex-direction:column;height:100dvh;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+  .top{display:flex;align-items:center;justify-content:space-between;padding:12px 20px;background:rgba(14,21,34,.94);backdrop-filter:blur(18px);border-bottom:1px solid var(--line)}
+  .brand{display:flex;align-items:center;gap:12px}
+  .brand img{width:34px;height:34px;border-radius:9px}
+  .pill{font-size:12px;font-weight:700;padding:5px 12px;border-radius:999px;background:#0f2b24;color:var(--jade);border:1px solid #1e5b49}
+  .pill.off{background:#2b121b;color:var(--coral);border-color:#5a2133}
+  .main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:16px 20px 92px 20px;max-width:1180px;width:100%;margin:0 auto}
+  .split{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:14px}
+  .hero{display:flex;align-items:center;justify-content:space-between;gap:14px}
+  .score{width:76px;height:76px;border-radius:50%;border:4px solid var(--jade);display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:800;font-size:24px;background:#09141d}
+  .score span{font-size:10px;color:var(--muted);font-weight:600}
+  .stats{display:grid;grid-template-columns:repeat(4,minmax(90px,1fr));gap:8px;margin-top:12px}
+  @media (max-width:680px){.stats{grid-template-columns:repeat(2,1fr)}}
+  .stat{background:var(--elev);border-radius:12px;padding:10px}
+  .stat .k{font-size:11px;color:var(--muted)}.stat .v{font-size:15px;font-weight:700;margin-top:3px}
+  .grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+  button{border:none;border-radius:13px;padding:12px 13px;font-size:14px;font-weight:700;cursor:pointer;background:var(--jade);color:#041610;transition:transform .08s}
+  button:active{transform:scale(.97)}
+  button.sec{background:var(--elev);color:var(--txt);border:1px solid var(--line)}
+  button.cyan{background:var(--cyan);color:#04131c}
+  button.warn{background:#291a12;color:var(--amber);border:1px solid #593b1a}
+  input,textarea{width:100%;padding:12px 13px;border-radius:12px;border:1px solid var(--line);background:#070c14;color:var(--txt);font-size:15px;margin-bottom:10px;font-family:inherit}
+  .tabs{position:fixed;left:0;right:0;bottom:0;padding:8px 16px calc(8px + env(safe-area-inset-bottom));background:rgba(10,16,26,.95);backdrop-filter:blur(20px);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .tab{background:transparent;color:var(--muted);padding:10px 8px;border-radius:12px;font-size:13px;font-weight:700;border:none}
+  .tab.active{background:var(--elev);color:var(--cyan)}
+  .view{display:none}.view.active{display:block}
+  .stage{background:#020408;border:1px solid var(--line);border-radius:16px;overflow:hidden;touch-action:none;position:relative}
+  #screen{width:100%;display:block;min-height:280px;max-height:58vh;object-fit:contain;background:#04070d}
+  .padbox{margin-top:10px;height:150px;border-radius:16px;background:linear-gradient(160deg,#0f1827,#0a101b);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px;touch-action:none;user-select:none}
+  .krow{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .krow button{padding:9px 11px;font-size:12px;border-radius:10px;flex:1 1 auto}
+  .aiout{background:#070c14;border:1px solid var(--line);border-radius:12px;padding:12px;font-size:13px;line-height:1.5;white-space:pre-wrap;min-height:92px;max-height:280px;overflow-y:auto;color:#dbeafe}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="top">
+    <div class="brand">
+      <img src="/apple-touch-icon.png" alt="AstraCradle" />
+      <div>
+        <div style="font-weight:800;font-size:16px">AstraCradle iPad Studio</div>
+        <div id="hostLbl" style="font-size:12px;color:var(--muted)">iPadOS · Tailscale TLS + Sunshine & Moonlight</div>
+      </div>
+    </div>
+    <div id="connPill" class="pill off">Locked</div>
+  </div>
+
+  <div class="main">
+    <div id="pairCard" class="card">
+      <div style="font-weight:700;font-size:17px;margin-bottom:4px">Pair iPad with Your PC</div>
+      <div style="font-size:13px;color:var(--muted);margin-bottom:10px">Enter the 6-digit AstraBeam PIN shown in Remote Stream & Devices on your desktop.</div>
+      <input id="pinInput" type="password" inputmode="numeric" placeholder="6-digit AstraBeam PIN" />
+      <button style="width:100%" onclick="pairNow()">Connect Over Tailscale TLS</button>
+      <div id="pairMsg" style="font-size:12px;color:var(--amber);margin-top:8px"></div>
+    </div>
+
+    <div id="v-deck" class="view active">
+      <div class="card">
+        <div class="hero">
+          <div>
+            <div style="font-size:12px;color:var(--muted)">PC Equilibrium & Self-Defense</div>
+            <div id="profLbl" style="font-size:20px;font-weight:800;margin:2px 0">Waiting for pair...</div>
+            <div id="wifiLbl" style="font-size:12px;color:var(--cyan)">Wi-Fi, Dual-Link & Sunshine ready</div>
+          </div>
+          <div class="score"><span id="scoreVal">--</span><span>SCORE</span></div>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="k">CPU Load / Temp</div><div class="v" id="cpuVal">--</div></div>
+          <div class="stat"><div class="k">Memory</div><div class="v" id="ramVal">--</div></div>
+          <div class="stat"><div class="k">GPU Temp</div><div class="v" id="gpuVal">--</div></div>
+          <div class="stat"><div class="k">Shield / Sunshine</div><div class="v" id="srvVal">--</div></div>
+        </div>
+      </div>
+
+      <div class="split">
+        <div class="card">
+          <div style="font-weight:700;font-size:15px;margin-bottom:10px">1-Tap PC & Self-Defense Controls</div>
+          <div class="grid2">
+            <button onclick="act('fix_safe')">Fix Everything Safe</button>
+            <button class="cyan" onclick="act('deep_scan')">Deep Scan PC</button>
+            <button class="sec" onclick="act('optimize_wifi')">Optimize Wi-Fi</button>
+            <button class="sec" onclick="act('self_defense_sweep')">Self-Defense Sweep</button>
+            <button class="sec" onclick="act('self_heal_check')">Run Self-Heal</button>
+            <button class="sec" onclick="act('toggle_shield')">Toggle AstraShield</button>
+            <button class="warn" onclick="act('pause_shield_5m')">Pause Shield 5m</button>
+            <button class="sec" onclick="act('restart_sunshine')">Restart Sunshine</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="font-weight:700;font-size:15px;margin-bottom:10px">Situation Profiles</div>
+          <div class="grid2">
+            <button class="sec" onclick="act('switch_profile','Balanced Daily')">Balanced Daily</button>
+            <button class="sec" onclick="act('switch_profile','Gaming / Low-Latency')">Gaming Low-Latency</button>
+            <button class="sec" onclick="act('switch_profile','Battery Endurance')">Battery Endurance</button>
+            <button class="sec" onclick="act('switch_profile','Quiet Focus')">Quiet Focus</button>
+          </div>
+          <div id="actMsg" style="font-size:13px;color:var(--jade);margin-top:12px"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="v-stream" class="view">
+      <div class="split">
+        <div class="card">
+          <div style="font-weight:800;font-size:16px;margin-bottom:4px">Sunshine & Moonlight iPad Studio</div>
+          <div style="font-size:13px;color:var(--muted);margin-bottom:12px">Launch Moonlight on your iPad for 120Hz ProMotion streaming, or optimize Sunshine on your PC for LAN / Tailscale MTU 1024.</div>
+          <button class="cyan" style="width:100%;margin-bottom:8px" onclick="location.href='moonlight://'">Open Moonlight on iPad</button>
+          <div class="grid2">
+            <button class="sec" onclick="act('optimize_sunshine_ipad')">Optimize Sunshine for iPad</button>
+            <button class="sec" onclick="act('restart_sunshine')">Start / Restart Sunshine</button>
+            <button class="sec" onclick="act('audit_stream_paths')">Audit Stream Paths</button>
+            <button onclick="act('optimize_stream_tailscale')">Tailscale MTU 1024</button>
+            <button class="sec" onclick="act('optimize_stream_lan')">LAN 4K120 Profile</button>
+            <button class="sec" onclick="copyHost()">Copy PC Host / Tailscale IP</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="font-weight:700;font-size:15px;margin-bottom:8px">Install on iPad Home Screen</div>
+          <div style="font-size:13px;color:var(--muted);line-height:1.55">
+            1. Open this page in <b>Safari</b> on your iPad.<br>
+            2. Tap the <b>Share</b> icon (top-right bar) → <b>Add to Home Screen</b>.<br>
+            3. Launch <b>Astra iPad</b> full-screen alongside <b>Moonlight</b>.<br>
+            4. You can also download the Astra source or native iPad SwiftUI app from the <b>Improve &amp; Get Astra</b> tab.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="v-screen" class="view">
+      <div class="split">
+        <div class="card">
+          <div class="stage">
+            <img id="screen" alt="Connect PIN to stream PC screen" />
+          </div>
+          <div class="krow">
+            <button class="sec" onclick="sendKey('Escape')">ESC</button>
+            <button class="sec" onclick="sendKey('Tab')">TAB</button>
+            <button class="sec" onclick="sendKey('Return')">ENTER</button>
+            <button class="sec" onclick="sendKey('Space')">SPACE</button>
+            <button class="sec" onclick="sendKey('BackSpace')">DEL</button>
+            <button class="sec" onclick="sendClick('left')">L-CLK</button>
+            <button class="sec" onclick="sendClick('right')">R-CLK</button>
+          </div>
+        </div>
+        <div class="card">
+          <div id="trackpad" class="padbox">
+            iPad Touch / Pencil Trackpad · Drag = Move · Tap = Click · 2-Finger = Right Click / Scroll
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <input id="txtSend" type="text" placeholder="Type text or paste clipboard to PC..." style="margin:0" />
+            <button style="min-width:78px" onclick="sendTxt()">Send</button>
+            <button class="sec" style="min-width:68px" onclick="syncClip()">Clip</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="v-improve" class="view">
+      <div class="split">
+        <div class="card">
+          <div style="font-weight:800;font-size:16px;margin-bottom:6px">Improve Astra with Stephen AI</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Ask Stephen on your PC to inspect issues, tune Dual-Link/Sunshine, or suggest Astra improvements.</div>
+          <textarea id="aiPrompt" rows="3" placeholder="Ask Stephen AI (e.g. 'Audit my Sunshine + Moonlight latency and suggest improvements')"></textarea>
+          <button class="cyan" style="width:100%;margin-bottom:10px" onclick="askStephen()">Ask Stephen AI</button>
+          <div id="aiOut" class="aiout">Stephen AI response will appear here...</div>
+        </div>
+
+        <div class="card">
+          <div style="font-weight:800;font-size:16px;margin-bottom:6px">Download Astra &amp; GitHub Updates</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:12px">Download AstraCradle or the native iPad SwiftUI app directly onto your iPad, or update your PC from GitHub with verified settings auto-reload.</div>
+          <button style="width:100%;margin-bottom:8px" onclick="downloadZip('astracradle-source.zip')">Download AstraCradle Bundle (.zip)</button>
+          <button class="cyan" style="width:100%;margin-bottom:8px" onclick="downloadZip('astracradle-ipad-swift.zip')">Download Native iPad SwiftUI App (.zip)</button>
+          <button class="sec" style="width:100%;margin-bottom:8px" onclick="act('update_astra_github')">Update PC Astra from GitHub + Auto-Reload Settings</button>
+          <button class="sec" style="width:100%" onclick="act('scan_reload_settings')">Scan &amp; Reload User Settings File</button>
+          <div id="impMsg" style="font-size:12px;color:var(--jade);margin-top:10px"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('deck',this)">Control Deck</button>
+    <button class="tab" onclick="showTab('stream',this)">Sunshine / Moonlight</button>
+    <button class="tab" onclick="showTab('screen',this)">Screen &amp; Pad</button>
+    <button class="tab" onclick="showTab('improve',this)">Improve &amp; Get Astra</button>
+  </div>
+</div>
+<script>
+let TOK = localStorage.getItem("astrabeam_tok") || "";
+const pill = document.getElementById("connPill");
+const pairCard = document.getElementById("pairCard");
+const scr = document.getElementById("screen");
+let curX = 0.5, curY = 0.5, lastTx = 0, lastTy = 0, moved = false;
+
+function showTab(id, btn){
+  document.querySelectorAll(".view").forEach(v=>v.classList.remove("active"));
+  document.querySelectorAll(".tab").forEach(b=>b.classList.remove("active"));
+  document.getElementById("v-"+id).classList.add("active");
+  btn.classList.add("active");
+  if(id==="screen" && TOK && !scr.src) scr.src="/stream.mjpeg?token="+encodeURIComponent(TOK);
+}
+
+async function pairNow(){
+  const pin = document.getElementById("pinInput").value.trim();
+  const r = await fetch("/api/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin})});
+  const d = await r.json();
+  if(!d.ok){ document.getElementById("pairMsg").textContent = d.error || "Invalid PIN"; return; }
+  TOK = d.token;
+  localStorage.setItem("astrabeam_tok", TOK);
+  setPairedUI(true);
+  refreshSummary();
+}
+
+function setPairedUI(ok){
+  pill.textContent = ok ? "Encrypted TLS" : "Locked";
+  pill.className = ok ? "pill" : "pill off";
+  pairCard.style.display = ok ? "none" : "block";
+}
+
+async function refreshSummary(){
+  if(!TOK) return;
+  try{
+    const r = await fetch("/api/watch/summary",{headers:{"X-AstraBeam-Token":TOK}});
+    if(r.status===401){ localStorage.removeItem("astrabeam_tok"); TOK=""; setPairedUI(false); return; }
+    const d = await r.json();
+    if(!d.ok) return;
+    setPairedUI(true);
+    document.getElementById("hostLbl").textContent = (d.hostname||"PC") + (d.tailscale_ip ? " · "+d.tailscale_ip : "") + (d.build_version ? " · v"+d.build_version : "");
+    document.getElementById("scoreVal").textContent = d.health_score ?? "--";
+    document.getElementById("profLbl").textContent = d.active_profile || "Balanced";
+    document.getElementById("cpuVal").textContent = `${d.cpu_percent ?? 0}%` + (d.cpu_temp_c!=null ? ` · ${d.cpu_temp_c}°C` : "");
+    document.getElementById("ramVal").textContent = `${d.mem_percent ?? 0}%`;
+    document.getElementById("gpuVal").textContent = d.gpu_temp_c!=null ? `${d.gpu_temp_c}°C` : "Ready";
+    document.getElementById("srvVal").textContent = (d.astrashield_running?"Shield ON":"Shield OFF") + " · " + (d.sunshine_running?"Sun ON":"Sun OFF");
+    document.getElementById("wifiLbl").textContent = d.wifi_ssid ? `Wi-Fi: ${d.wifi_ssid} (Ch ${d.wifi_channel||"?"})` : "Tailscale Zero-Trust Active";
+  }catch(e){}
+}
+
+async function act(name, val=""){
+  if(!TOK) return;
+  const r = await fetch("/api/watch/action",{method:"POST",headers:{"Content-Type":"application/json","X-AstraBeam-Token":TOK},body:JSON.stringify({action:name,value:val})});
+  const d = await r.json();
+  const msg = d.message || (d.ok?"Done":"Failed");
+  document.getElementById("actMsg").textContent = msg;
+  document.getElementById("impMsg").textContent = msg;
+  setTimeout(refreshSummary, 800);
+}
+
+async function askStephen(){
+  if(!TOK){ document.getElementById("aiOut").textContent = "Pair with your PC PIN first."; return; }
+  const prompt = document.getElementById("aiPrompt").value.trim();
+  if(!prompt) return;
+  document.getElementById("aiOut").textContent = "Thinking on PC...";
+  const r = await fetch("/api/ipad/ask",{method:"POST",headers:{"Content-Type":"application/json","X-AstraBeam-Token":TOK},body:JSON.stringify({prompt})});
+  const d = await r.json();
+  document.getElementById("aiOut").textContent = d.reply || d.error || "No response";
+}
+
+function downloadZip(name){
+  if(!TOK){ alert("Enter your pairing PIN first to download securely from your PC."); return; }
+  location.href = "/api/download/" + encodeURIComponent(name) + "?token=" + encodeURIComponent(TOK);
+}
+
+async function sendInput(p){ if(TOK) await fetch("/api/input",{method:"POST",headers:{"Content-Type":"application/json","X-AstraBeam-Token":TOK},body:JSON.stringify(p)}); }
+function sendKey(key){ sendInput({kind:"key", key}); }
+function sendClick(button){ sendInput({kind:"click", button, x:curX, y:curY}); }
+function sendTxt(){ const el=document.getElementById("txtSend"); if(el.value){ sendInput({kind:"text", text:el.value}); el.value=""; } }
+async function syncClip(){
+  if(!TOK) return;
+  const el=document.getElementById("txtSend");
+  if(el.value){ await fetch("/api/clipboard",{method:"POST",headers:{"Content-Type":"application/json","X-AstraBeam-Token":TOK},body:JSON.stringify({text:el.value})}); document.getElementById("actMsg").textContent="Clipboard pushed to PC"; }
+  else { const r=await fetch("/api/clipboard",{headers:{"X-AstraBeam-Token":TOK}}); const d=await r.json(); if(d.text) el.value=d.text; }
+}
+function copyHost(){ navigator.clipboard?.writeText(location.hostname); alert("Copied PC host: " + location.hostname); }
+
+scr.addEventListener("touchstart", e=>{
+  if(e.touches.length===2){ e.preventDefault(); sendClick("right"); return; }
+  const t=e.touches[0], rc=scr.getBoundingClientRect();
+  if(rc.width>0){ curX=(t.clientX-rc.left)/rc.width; curY=(t.clientY-rc.top)/rc.height; sendInput({kind:"click",button:"left",x:curX,y:curY}); }
+},{passive:false});
+
+const tp = document.getElementById("trackpad");
+tp.addEventListener("touchstart", e=>{
+  if(e.touches.length===2){ e.preventDefault(); sendClick("right"); return; }
+  lastTx=e.touches[0].clientX; lastTy=e.touches[0].clientY; moved=false;
+},{passive:false});
+tp.addEventListener("touchmove", e=>{
+  e.preventDefault();
+  if(e.touches.length===2){
+    const dy = e.touches[0].clientY - lastTy;
+    lastTy = e.touches[0].clientY;
+    sendInput({kind:"scroll", dy: dy>0 ? -2 : 2});
+    return;
+  }
+  const t=e.touches[0], dx=t.clientX-lastTx, dy=t.clientY-lastTy;
+  if(Math.abs(dx)>1 || Math.abs(dy)>1) moved=true;
+  lastTx=t.clientX; lastTy=t.clientY;
+  curX = Math.max(0, Math.min(1, curX + dx/320));
+  curY = Math.max(0, Math.min(1, curY + dy/180));
+  sendInput({kind:"move", x:curX, y:curY});
+},{passive:false});
+tp.addEventListener("touchend", ()=>{ if(!moved) sendClick("left"); });
+
+if(TOK) refreshSummary();
+setInterval(refreshSummary, 4000);
+</script>
+</body>
+</html>
+"""
+
+
 _WEB_VIEWER_HTML = """<!doctype html>
 <html lang="en">
 <head>
@@ -1035,6 +1380,7 @@ class AstraBeamServer:
         token_ttl_seconds: int = 43200,
         watch_summary_provider: Callable[[], dict[str, Any]] | None = None,
         watch_action_handler: Callable[[str, str], tuple[bool, str]] | None = None,
+        ai_ask_handler: Callable[[str], tuple[bool, str]] | None = None,
     ) -> None:
         self.journal = journal
         self.bind_host = host
@@ -1051,6 +1397,7 @@ class AstraBeamServer:
         self.token_ttl_seconds = max(300, int(token_ttl_seconds))
         self.watch_summary_provider = watch_summary_provider
         self.watch_action_handler = watch_action_handler
+        self.ai_ask_handler = ai_ask_handler
 
         self._secret = secrets.token_bytes(32)
         self._tokens: dict[str, tuple[str, float]] = {}  # token -> (client_ip, expires_at)
@@ -1187,6 +1534,47 @@ class AstraBeamServer:
         cnt = len(self._tokens)
         self._tokens.clear()
         return cnt
+
+    @staticmethod
+    def build_download_zip(kind: str, repo_root: Path | None = None) -> tuple[bytes, str]:
+        """Builds an in-memory .zip archive for iPad download (AstraCradle source or native iPad SwiftUI app)."""
+        root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+        buf = io.BytesIO()
+        skip_parts = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist", "build", ".pytest_cache", ".ruff_cache"}
+        if kind == "astracradle-ipad-swift.zip":
+            src_dir = root / "mobile" / "ios" / "AstraCradleCompanion"
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                if src_dir.exists():
+                    for fp in sorted(src_dir.rglob("*")):
+                        if fp.is_file() and not any(part in skip_parts for part in fp.parts):
+                            zf.write(fp, arcname=f"AstraCradleCompanion/{fp.relative_to(src_dir)}")
+            return buf.getvalue(), "AstraCradle-iPad-SwiftUI.zip"
+
+        include_dirs = ("astracradle", "mobile", "scripts")
+        include_files = (
+            "pyproject.toml",
+            "README.md",
+            "CHANGELOG.md",
+            "INSTALL_GUIDE.md",
+            "START_HERE.txt",
+            "install_astracradle.sh",
+            "install_astracradle.fish",
+            "Install_AstraCradle.bat",
+            "Install_AstraCradle.command",
+        )
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for rel_dir in include_dirs:
+                dpath = root / rel_dir
+                if not dpath.exists():
+                    continue
+                for fp in sorted(dpath.rglob("*")):
+                    if fp.is_file() and not any(part in skip_parts for part in fp.parts):
+                        zf.write(fp, arcname=f"AstraCradle/{fp.relative_to(root)}")
+            for rel_file in include_files:
+                fpath = root / rel_file
+                if fpath.is_file():
+                    zf.write(fpath, arcname=f"AstraCradle/{rel_file}")
+        return buf.getvalue(), "AstraCradle-source.zip"
 
     def capture_jpeg_frame(self) -> bytes:
         from PIL import Image, ImageDraw
@@ -1379,12 +1767,15 @@ class AstraBeamServer:
                     return
                 parsed = urllib.parse.urlparse(self.path)
                 qs = urllib.parse.parse_qs(parsed.query)
-                if parsed.path in ("/", "/watch", "/iphone"):
-                    html_doc = (
-                        _WATCH_VIEWER_HTML
-                        if parsed.path == "/watch"
-                        else (_IPHONE_APP_HTML if parsed.path == "/iphone" else _WEB_VIEWER_HTML)
-                    )
+                if parsed.path in ("/", "/watch", "/iphone", "/ipad", "/mobile"):
+                    if parsed.path == "/watch":
+                        html_doc = _WATCH_VIEWER_HTML
+                    elif parsed.path == "/iphone":
+                        html_doc = _IPHONE_APP_HTML
+                    elif parsed.path in ("/ipad", "/mobile"):
+                        html_doc = _IPAD_APP_HTML
+                    else:
+                        html_doc = _WEB_VIEWER_HTML
                     raw = html_doc.encode("utf-8")
                     self.send_response(200)
                     self._add_sec_headers()
@@ -1406,14 +1797,35 @@ class AstraBeamServer:
                         self.end_headers()
                         self.wfile.write(raw)
                         return
-                if parsed.path == "/manifest.webmanifest":
-                    raw = _WEB_MANIFEST_JSON.encode("utf-8")
+                if parsed.path in ("/manifest.webmanifest", "/ipad-manifest.webmanifest"):
+                    raw = (
+                        _IPAD_MANIFEST_JSON
+                        if parsed.path == "/ipad-manifest.webmanifest"
+                        else _WEB_MANIFEST_JSON
+                    ).encode("utf-8")
                     self.send_response(200)
                     self._add_sec_headers()
                     self.send_header("Content-Type", "application/manifest+json")
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
                     self.wfile.write(raw)
+                    return
+                if parsed.path in (
+                    "/api/download/astracradle-source.zip",
+                    "/api/download/astracradle-ipad-swift.zip",
+                ):
+                    if not server_ref.verify_token(self._authed_token(qs), cip):
+                        self._send_json(401, {"ok": False, "error": "Unauthorized"})
+                        return
+                    kind = parsed.path.rsplit("/", 1)[-1]
+                    zbytes, fname = server_ref.build_download_zip(kind)
+                    self.send_response(200)
+                    self._add_sec_headers()
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(len(zbytes)))
+                    self.end_headers()
+                    self.wfile.write(zbytes)
                     return
                 if parsed.path == "/api/status":
                     if not server_ref.verify_token(self._authed_token(qs), cip):
@@ -1594,6 +2006,23 @@ class AstraBeamServer:
                 if self.path == "/api/clipboard":
                     server_ref._clipboard_text = str(data.get("text") or "")[:16384]
                     self._send_json(200, {"ok": True})
+                    return
+                if self.path == "/api/ipad/ask":
+                    prompt = str(data.get("prompt") or "").strip()
+                    if not prompt:
+                        self._send_json(400, {"ok": False, "error": "Empty prompt"})
+                        return
+                    if server_ref.ai_ask_handler:
+                        ok, reply = server_ref.ai_ask_handler(prompt)
+                        self._send_json(200 if ok else 500, {"ok": ok, "reply": reply})
+                    else:
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "reply": f"AstraBeam iPad AI Bridge active. Received: {prompt[:160]}",
+                            },
+                        )
                     return
                 if self.path == "/api/watch/action":
                     act = str(data.get("action") or "")

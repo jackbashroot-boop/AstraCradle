@@ -1,34 +1,41 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var client: AstraBeamClient
     @Environment(\.openURL) private var openURL
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var pin: String = ""
     @State private var textInput: String = ""
+    @State private var aiPrompt: String = ""
 
     var body: some View {
         TabView {
+            // 1. Control Deck
             NavigationStack {
                 ScrollView {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 16) {
                         if client.token.isEmpty {
                             pairCard
                         } else {
                             telemetryCard
-                            actionsCard
-                            profileCard
+                            if sizeClass == .regular {
+                                HStack(alignment: .top, spacing: 14) {
+                                    actionsCard
+                                    profileCard
+                                }
+                            } else {
+                                actionsCard
+                                profileCard
+                            }
                         }
                         if !client.lastMessage.isEmpty {
-                            Text(client.lastMessage)
-                                .font(.footnote)
-                                .foregroundStyle(.mint)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 4)
+                            statusBanner(client.lastMessage)
                         }
                     }
                     .padding()
                 }
-                .navigationTitle("AstraCradle")
+                .navigationTitle("AstraCradle iPad")
                 .task {
                     await client.refreshSummary()
                 }
@@ -37,32 +44,61 @@ struct ContentView: View {
                 Label("Control Deck", systemImage: "gauge.with.dots.needle.67percent")
             }
 
+            // 2. Sunshine & Moonlight Optimizer
+            NavigationStack {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        if client.token.isEmpty {
+                            pairCard
+                        } else {
+                            sunshineMoonlightCard
+                        }
+                        if !client.lastMessage.isEmpty {
+                            statusBanner(client.lastMessage)
+                        }
+                    }
+                    .padding()
+                }
+                .navigationTitle("Sunshine & Moonlight")
+            }
+            .tabItem {
+                Label("Moonlight", systemImage: "tv.and.mediabox")
+            }
+
+            // 3. Screen & Touch / Pencil Pad
             NavigationStack {
                 VStack(spacing: 12) {
-                    if let img = client.currentFrame {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                            .gesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onEnded { val in
-                                        Task {
-                                            await client.sendInput([
-                                                "kind": "click",
-                                                "button": "left",
-                                                "x": max(0, min(1, val.location.x / 360.0)),
-                                                "y": max(0, min(1, val.location.y / 220.0)),
-                                            ])
-                                        }
-                                    }
-                            )
-                    } else {
-                        RoundedRectangle(cornerRadius: 14)
-                            .fill(Color.white.opacity(0.06))
-                            .frame(height: 220)
-                            .overlay(Text("Tap Start Live View to stream PC").foregroundStyle(.secondary))
+                    GeometryReader { geo in
+                        ZStack {
+                            if let img = client.currentFrame {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                                    .gesture(
+                                        DragGesture(minimumDistance: 0)
+                                            .onEnded { val in
+                                                let w = max(1.0, geo.size.width)
+                                                let h = max(1.0, geo.size.height)
+                                                Task {
+                                                    await client.sendInput([
+                                                        "kind": "click",
+                                                        "button": "left",
+                                                        "x": max(0, min(1, val.location.x / w)),
+                                                        "y": max(0, min(1, val.location.y / h)),
+                                                    ])
+                                                }
+                                            }
+                                    )
+                            } else {
+                                RoundedRectangle(cornerRadius: 14)
+                                    .fill(Color.white.opacity(0.06))
+                                    .overlay(Text("Tap Start Live View to stream PC").foregroundStyle(.secondary))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    .frame(minHeight: 240, maxHeight: 480)
 
                     HStack {
                         Button(client.isStreaming ? "Pause View" : "Start Live View") {
@@ -86,7 +122,6 @@ struct ContentView: View {
                         }
                         .buttonStyle(.borderedProminent)
                     }
-                    Spacer()
                 }
                 .padding()
                 .navigationTitle("Screen & Input")
@@ -95,12 +130,52 @@ struct ContentView: View {
             .tabItem {
                 Label("Screen", systemImage: "display")
             }
+
+            // 4. Improve & Download Astra
+            NavigationStack {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        if client.token.isEmpty {
+                            pairCard
+                        } else {
+                            improveAstraCard
+                            stephenAICard
+                        }
+                        if !client.lastMessage.isEmpty {
+                            statusBanner(client.lastMessage)
+                        }
+                    }
+                    .padding()
+                }
+                .navigationTitle("Improve & Get Astra")
+            }
+            .tabItem {
+                Label("Improve Astra", systemImage: "sparkles")
+            }
         }
+        .fileExporter(
+            isPresented: $client.showExporter,
+            document: client.pendingExportZip,
+            contentType: .zip,
+            defaultFilename: client.pendingExportName
+        ) { result in
+            if case .failure(let err) = result {
+                client.lastMessage = "Export cancelled/failed: \(err.localizedDescription)"
+            }
+        }
+    }
+
+    private func statusBanner(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(.mint)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
     }
 
     private var pairCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Connect iPhone 16 Pro Max").font(.headline)
+            Text("Connect iPad / iPhone to PC").font(.headline)
             TextField("PC Tailscale or LAN IP (e.g. 100.77.94.72)", text: $client.host)
                 .keyboardType(.decimalPad)
                 .textFieldStyle(.roundedBorder)
@@ -122,11 +197,13 @@ struct ContentView: View {
 
     private var telemetryCard: some View {
         let s = client.summary
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading) {
                     Text(s?.hostname ?? "Desktop PC").font(.title3.bold())
-                    Text(s?.active_profile ?? "Balanced").font(.subheadline).foregroundStyle(.cyan)
+                    Text("\(s?.active_profile ?? "Balanced") · v\(s?.build_version ?? "2.8.0")")
+                        .font(.subheadline)
+                        .foregroundStyle(.cyan)
                 }
                 Spacer()
                 Text("\(s?.health_score ?? 0)")
@@ -138,6 +215,7 @@ struct ContentView: View {
                 statBox("CPU", "\(Int(s?.cpu_percent ?? 0))%")
                 statBox("RAM", "\(Int(s?.mem_percent ?? 0))%")
                 statBox("GPU", s?.gpu_temp_c != nil ? "\(Int(s!.gpu_temp_c!))°C" : "OK")
+                statBox("Sunshine", (s?.sunshine_running ?? false) ? "ON" : "OFF")
             }
         }
         .padding()
@@ -161,9 +239,9 @@ struct ContentView: View {
                 Button("Fix Safe") { Task { await client.runAction("fix_safe") } }.buttonStyle(.borderedProminent)
                 Button("Deep Scan") { Task { await client.runAction("deep_scan") } }.buttonStyle(.bordered)
                 Button("Optimize Wi-Fi") { Task { await client.runAction("optimize_wifi") } }.buttonStyle(.bordered)
-                Button("Restart Sunshine") { Task { await client.runAction("restart_sunshine") } }.buttonStyle(.bordered)
+                Button("Self-Defense") { Task { await client.runAction("self_defense_sweep") } }.buttonStyle(.bordered)
+                Button("Self-Heal") { Task { await client.runAction("self_heal_check") } }.buttonStyle(.bordered)
                 Button("Toggle Shield") { Task { await client.runAction("toggle_shield") } }.buttonStyle(.bordered)
-                Button("Pause Shield 5m") { Task { await client.runAction("pause_shield_5m") } }.buttonStyle(.bordered)
             }
         }
         .padding()
@@ -172,15 +250,86 @@ struct ContentView: View {
 
     private var profileCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Profiles").font(.headline)
-            HStack {
-                ForEach(["Balanced Daily", "Gaming / Low-Latency", "Battery Endurance"], id: \.self) { prof in
-                    Button(prof.components(separatedBy: " ").first ?? prof) {
+            Text("Situation Profiles").font(.headline)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(["Balanced Daily", "Gaming / Low-Latency", "Battery Endurance", "Quiet Focus"], id: \.self) { prof in
+                    Button(prof) {
                         Task { await client.runAction("switch_profile", value: prof) }
                     }
                     .buttonStyle(.bordered)
                 }
             }
+        }
+        .padding()
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var sunshineMoonlightCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Sunshine (PC) + Moonlight (iPad)").font(.headline)
+            Button("Open Moonlight on iPad") {
+                if let u = URL(string: "moonlight://") { openURL(u) }
+            }
+            .buttonStyle(.borderedProminent)
+            .frame(maxWidth: .infinity)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                Button("Optimize Sunshine for iPad") { Task { await client.runAction("optimize_sunshine_ipad") } }.buttonStyle(.bordered)
+                Button("Restart Sunshine Host") { Task { await client.runAction("restart_sunshine") } }.buttonStyle(.bordered)
+                Button("Audit Stream Paths") { Task { await client.runAction("audit_stream_paths") } }.buttonStyle(.bordered)
+                Button("Tailscale MTU 1024") { Task { await client.runAction("optimize_stream_tailscale") } }.buttonStyle(.bordered)
+                Button("LAN 4K120 Profile") { Task { await client.runAction("optimize_stream_lan") } }.buttonStyle(.bordered)
+                Button("Pause Shield 5m") { Task { await client.runAction("pause_shield_5m") } }.buttonStyle(.bordered)
+            }
+        }
+        .padding()
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var improveAstraCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Download & Update Astra").font(.headline)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                Button("Download Astra (.zip)") {
+                    Task { await client.downloadBundle(kind: "astracradle-source.zip", suggestedName: "AstraCradle-source.zip") }
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Download iPad Xcode App (.zip)") {
+                    Task { await client.downloadBundle(kind: "astracradle-ipad-swift.zip", suggestedName: "AstraCradle-iPad-SwiftUI.zip") }
+                }
+                .buttonStyle(.bordered)
+                Button("Update PC from GitHub") {
+                    Task { await client.runAction("update_astra_github") }
+                }
+                .buttonStyle(.bordered)
+                Button("Scan & Reload Settings") {
+                    Task { await client.runAction("scan_reload_settings") }
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding()
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var stephenAICard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Ask Stephen AI to Improve Astra").font(.headline)
+            HStack {
+                TextField("Ask Stephen AI on your PC...", text: $aiPrompt)
+                    .textFieldStyle(.roundedBorder)
+                Button("Ask") {
+                    let q = aiPrompt
+                    aiPrompt = ""
+                    Task { await client.askStephen(q) }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            Text(client.aiReply)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
         }
         .padding()
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
