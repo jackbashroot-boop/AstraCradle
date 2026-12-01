@@ -82,6 +82,24 @@ def handle_network_tool(
             "sunshine_upnp_hardened": rep.sunshine_upnp_hardened,
         }
 
+    if name == "astra_micro_agents":
+        act = str(args.get("action") or "scan").strip().lower()
+        orch = mgr.get_micro_agents()
+        if act == "dismiss":
+            cnt = orch.dismiss_alerts()
+            return {"ok": True, "dismissed": cnt, "message": f"Dismissed {cnt} micro-agent warning(s)."}
+        if act == "status":
+            rep = orch.get_last_report()
+            if rep is None:
+                rep = orch.run_scan(config, auto_fix=False)
+            return rep.to_dict()
+        auto_fix = act == "auto_fix" and perm != "read_only"
+        rep = orch.run_scan(config, auto_fix=auto_fix)
+        res = rep.to_dict()
+        if act == "auto_fix" and perm == "read_only":
+            res["read_only_note"] = "Read-Only mode active: ran non-mutating scan; user approval needed for fixes."
+        return res
+
     if name == "astra_stream_optimize":
         act = str(args.get("action") or "audit").strip().lower()
         from .sunshine_moonlight_optimizer import SunshineMoonlightOptimizer

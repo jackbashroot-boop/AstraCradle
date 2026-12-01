@@ -139,15 +139,15 @@ def test_randomized_network_fuzzing_drops_and_slow_clients(tmp_path: Path) -> No
                 if mode == "garbage":
                     sock.sendall(secrets.token_bytes(rng.randint(1, 256)))
                 elif mode == "half_header_drop":
-                    sock.sendall(b"POST /api/pair HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+                    sock.sendall(b"POST /api/clipboard HTTP/1.1\r\nHost: 127.0.0.1\r\n")
                 elif mode == "half_body_drop":
-                    sock.sendall(b"POST /api/pair HTTP/1.1\r\nContent-Length: 400\r\n\r\n{\"pin\":")
+                    sock.sendall(b"POST /api/clipboard HTTP/1.1\r\nContent-Length: 400\r\n\r\n{\"text\":")
                 elif mode == "huge_cl":
-                    sock.sendall(b"POST /api/pair HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n{}")
+                    sock.sendall(b"POST /api/clipboard HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n{}")
                     _ = sock.recv(512)
                 elif mode == "bad_cl":
                     cl = rng.choice(["-99", "NaN", "xyz", "99999999999999999999999"])
-                    sock.sendall(f"POST /api/pair HTTP/1.1\r\nContent-Length: {cl}\r\n\r\n{{}}".encode("ascii"))
+                    sock.sendall(f"POST /api/clipboard HTTP/1.1\r\nContent-Length: {cl}\r\n\r\n{{}}".encode("ascii"))
                     _ = sock.recv(512)
                 else:
                     sock.sendall(b"GET /\x00\x01\x02 HTTP/1.1\r\nHost: x\r\n\r\n")

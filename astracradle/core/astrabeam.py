@@ -24,7 +24,6 @@ from typing import Any, Callable
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 
 from .journal import ForensicJournal
 
@@ -1676,6 +1675,8 @@ class AstraBeamServer:
     @staticmethod
     def build_download_zip(kind: str, repo_root: Path | None = None) -> tuple[bytes, str]:
         """Builds an in-memory .zip archive for iPad download (AstraCradle source or native iPad SwiftUI app)."""
+        import zipfile
+
         root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
         buf = io.BytesIO()
         skip_parts = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist", "build", ".pytest_cache", ".ruff_cache"}

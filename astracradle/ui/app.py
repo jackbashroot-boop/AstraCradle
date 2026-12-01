@@ -585,21 +585,8 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         )
 
         adapter = self._active_adapter()
-        if self.config_obj.auto_self_heal:
-            self.latest_self_heal, self.latest_audit = self.self_heal.run_full_self_heal(
-                adapter,
-                self.config_obj,
-                command_db=self.command_db,
-                device_registry=self.device_registry,
-                companion=self.mobile_companion,
-            )
-            self.config_obj = self.cfg_mgr.load()
-
-        # Check seamless updates at startup
-        if self.config_obj.auto_update_mode == "silent_auto":
-            upd = self.updater.check_for_updates(self.config_obj)
-            if upd.update_available:
-                self.updater.stage_and_apply_local_update(self.config_obj)
+        # Defer heavy self-heal, silent update check, and micro-agent scans off the main UI boot thread
+        self._boot_adapter_cached = adapter
 
         self._load_brand_images()
         self._active_tasks: dict[str, str] = {}
@@ -611,6 +598,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self.bind("<Configure>", self._on_root_configure)
         self.bind("<Unmap>", self._on_window_unmap)
         self._drain_ui_queue()
+        self.after(60, lambda sp=show_startup_popups: self._run_boot_integrity_and_micro_agents_async(show_toast=sp))
         if show_startup_popups and getattr(self, "_post_update_settings_notice", ""):
             _notice_txt = str(self._post_update_settings_notice)
             self.after(900, lambda t=_notice_txt: self.show_toast(t, important=True))
@@ -697,6 +685,48 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                 self.after(420, lambda m=boot_rb_msg: self.show_toast(m, color=self.palette.accent_coral))
         elif start_widget:
             self.after(80, self.show_desktop_widget)
+
+    def _run_boot_integrity_and_micro_agents_async(self, *, show_toast: bool = True) -> None:
+        """Runs startup self-heal, update check, and 5 parallel micro-agents off the UI thread for instant boot."""
+        def _worker() -> None:
+            try:
+                adapter = getattr(self, "_boot_adapter_cached", None) or self._active_adapter()
+                if self.config_obj.auto_self_heal:
+                    heal_ev, audit_ev = self.self_heal.run_full_self_heal(
+                        adapter,
+                        self.config_obj,
+                        command_db=self.command_db,
+                        device_registry=self.device_registry,
+                        companion=self.mobile_companion,
+                    )
+                    self.latest_self_heal = heal_ev
+                    self.latest_audit = audit_ev
+                    self.config_obj = self.cfg_mgr.load()
+            except Exception:
+                pass
+            try:
+                if self.config_obj.auto_update_mode == "silent_auto":
+                    upd = self.updater.check_for_updates(self.config_obj)
+                    if upd.update_available:
+                        self.updater.stage_and_apply_local_update(self.config_obj)
+            except Exception:
+                pass
+            try:
+                from ..core.micro_agents import MicroAgentOrchestrator
+
+                orch = (
+                    self.hermes_mgr.get_micro_agents()
+                    if getattr(self, "hermes_mgr", None) is not None
+                    else MicroAgentOrchestrator(self.cfg_mgr, self.journal)
+                )
+                rep = orch.run_scan(self.config_obj, auto_fix=True)
+                if show_toast and rep.ai_warnings:
+                    msg = f"Micro-Agents: {len(rep.ai_warnings)} warning(s) flagged for AI/user — {rep.ai_warnings[0][:90]}"
+                    self._ui_queue.put(lambda m=msg: self.show_toast(m, important=True))
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, name="AstraBootIntegrity", daemon=True).start()
 
     @staticmethod
     def _compute_responsive_geometry(screen_w: int, screen_h: int) -> tuple[int, int, int, int]:

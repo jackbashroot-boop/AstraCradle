@@ -188,6 +188,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         self.gpu_pwr = gpu_pwr
         self.catalog_scanner = catalog_scanner
         self._active_defense = None
+        self._micro_agents = None
         self.adblock_shield = adblock_shield
         self.lan_tv_shield = lan_tv_shield
         self._fast_pull_started = False
@@ -239,6 +240,13 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
 
             self._active_defense = ActiveSelfDefenseEngine(self.cfg_mgr, self.journal)
         return self._active_defense
+
+    def get_micro_agents(self):
+        if self._micro_agents is None:
+            from .micro_agents import MicroAgentOrchestrator
+
+            self._micro_agents = MicroAgentOrchestrator(self.cfg_mgr, self.journal)
+        return self._micro_agents
 
     # ------------------------------------------------------------------
     # Workspace, .env & Markdown Memory Initialization

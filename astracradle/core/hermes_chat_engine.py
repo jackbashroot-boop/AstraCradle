@@ -572,6 +572,7 @@ class HermesChatMixin:
         low = (prompt or "").strip().lower()
         selected_names: set[str] = {
             "astra_system_status",
+            "astra_micro_agents",
             "memory_search",
             "astra_knowledge_library",
             "astra_verify_work",
@@ -580,9 +581,9 @@ class HermesChatMixin:
         if _kw(low, "custom tool", "custom_tool", "forge", "macro", "combine", "automate", "workflow", "template", "playbook", "sop", "standard operating"):
             selected_names.update({"astra_custom_tool_forge", "astra_sop_templates"})
 
-        if _kw(low, "scan", "fix", "autofix", "heal", "clean", "cleanup", "ram", "cpu", "gpu", "thermal", "thermals", "temp", "fan", "fans", "probalance", "process", "processes", "kill", "startup", "autorun", "autoruns", "rollback", "undo", "dependency", "dependencies", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus", "slow", "bottleneck", "bottlenecks", "attack", "lockdown", "defense", "tamper", "protect", "intrusion"):
+        if _kw(low, "scan", "fix", "autofix", "heal", "clean", "cleanup", "ram", "cpu", "gpu", "thermal", "thermals", "temp", "fan", "fans", "probalance", "process", "processes", "kill", "startup", "autorun", "autoruns", "rollback", "undo", "dependency", "dependencies", "stutter", "escalate", "catalog", "drive", "drives", "incoming", "passive", "passively", "overnight", "1am", "1 am", "stop scanning", "slowly", "idle", "notify", "before", "turned on", "safe", "malware", "virus", "slow", "bottleneck", "bottlenecks", "attack", "lockdown", "defense", "tamper", "protect", "intrusion", "micro", "micro-agent", "microagent"):
             selected_names.update({
-                "astra_file_guardian", "cron_schedule", "astra_journal_and_crashes", "astra_self_defense",
+                "astra_file_guardian", "cron_schedule", "astra_journal_and_crashes", "astra_self_defense", "astra_micro_agents",
                 "astra_full_os_autofix", "astra_deep_scan", "astra_fix_safe", "astra_process_lookup", "astra_process_manage",
                 "astra_probalance_and_profile", "astra_startup_audit", "astra_self_heal_repair",
                 "astra_rollback_undo", "astra_dependencies", "astra_pc_usage_summary",
@@ -1564,26 +1565,54 @@ class HermesChatMixin:
 
     def _build_system_prompt(self, config: AppConfig) -> str:
         self.ensure_hermes_home(config)
-        user_txt = self.user_md_path.read_text(encoding="utf-8", errors="ignore")[:700]
-        mem = self.memory_path.read_text(encoding="utf-8", errors="ignore")[:900]
-        skills = self.list_skills()
-        skill_summary = ", ".join(s["slug"] for s in skills[:10]) or "none yet"
-        custom_tools = self.list_custom_tools(include_disabled=False)
-        ct_summary = ", ".join(f"{c['name']}(v{c.get('version', 1)})" for c in custom_tools[:8]) or "none yet"
+        now_m = time.monotonic()
+        cache = getattr(self, "_prompt_meta_cache", None)
+        if isinstance(cache, dict) and (now_m - float(cache.get("ts", 0.0))) < 5.0:
+            user_txt = cache["user_txt"]
+            mem = cache["mem"]
+            skill_summary = cache["skill_summary"]
+            ct_summary = cache["ct_summary"]
+            apps_txt = cache["apps_txt"]
+            games_txt = cache["games_txt"]
+            topics_txt = cache["topics_txt"]
+            cats_txt = cache["cats_txt"]
+        else:
+            user_txt = self.user_md_path.read_text(encoding="utf-8", errors="ignore")[:700]
+            mem = self.memory_path.read_text(encoding="utf-8", errors="ignore")[:900]
+            skills = self.list_skills()
+            skill_summary = ", ".join(s["slug"] for s in skills[:10]) or "none yet"
+            custom_tools = self.list_custom_tools(include_disabled=False)
+            ct_summary = ", ".join(f"{c['name']}(v{c.get('version', 1)})" for c in custom_tools[:8]) or "none yet"
 
-        prof = self.get_pc_usage_profile()
-        top_apps = sorted((prof.get("apps") or {}).items(), key=lambda kv: int(kv[1].get("hits", 0)), reverse=True)[:5]
-        apps_txt = ", ".join(k for k, _ in top_apps) or "learning"
-        games_txt = ", ".join(g.get("display_name", "") for g in self.list_learned_games()[:4]) or "none"
+            prof = self.get_pc_usage_profile()
+            top_apps = sorted((prof.get("apps") or {}).items(), key=lambda kv: int(kv[1].get("hits", 0)), reverse=True)[:5]
+            apps_txt = ", ".join(k for k, _ in top_apps) or "learning"
+            games_txt = ", ".join(g.get("display_name", "") for g in self.list_learned_games()[:4]) or "none"
+            manifest = self.build_internal_memory_manifest()
+            topics_txt = ", ".join(manifest.get("topics") or [])[:260] or "none yet"
+            cats_txt = ", ".join(manifest.get("categories") or [])[:180] or "general"
+            self._prompt_meta_cache = {
+                "ts": now_m,
+                "user_txt": user_txt,
+                "mem": mem,
+                "skill_summary": skill_summary,
+                "ct_summary": ct_summary,
+                "apps_txt": apps_txt,
+                "games_txt": games_txt,
+                "topics_txt": topics_txt,
+                "cats_txt": cats_txt,
+            }
+
         perm_lbl = HERMES_PERMISSION_LEVELS.get(self._effective_permission_level(config), {}).get("label", "Safe")
-
         src_root = self.get_local_source_root()
         web_ok = bool(getattr(config, "hermes_allow_web_search", True))
         persona = self.get_active_persona(config)
-        manifest = self.build_internal_memory_manifest()
-        topics_txt = ", ".join(manifest.get("topics") or [])[:260] or "none yet"
-        cats_txt = ", ".join(manifest.get("categories") or [])[:180] or "general"
         active_shell, _ = self._resolve_command_shell(config)
+        micro_brief = ""
+        try:
+            micro_brief = self.get_micro_agents().get_ai_alert_brief(config, refresh_if_missing=True)
+        except Exception:
+            micro_brief = ""
 
         return (
             f"You are {persona['name']} ({persona['badge']}), AstraCradle's PC Action & Self-Development AI.\n"
@@ -1592,9 +1621,11 @@ class HermesChatMixin:
             f"{persona['prompt_directive']}\n"
             f"Learned Whole-PC & Remote Usage Context: Source={src_root} | ActiveCommandShell={active_shell} | WebSearch={'ON' if web_ok else 'OFF'} | Safety={perm_lbl} | "
             f"TopApps={apps_txt} | Games={games_txt} | Skills={skill_summary} | CustomTools={ct_summary}\n"
+            f"Live Micro-Agent PC & Program Monitor: {micro_brief or 'standby'}\n"
             f"Internal Deep Memory Index: KnownTopics=[{topics_txt}] | Categories=[{cats_txt}]\n"
             f"User Notes: {user_txt}\nMemory: {mem}\n"
-            "Action & Self-Development Assistant Guidelines: You ARE running directly on the user's local PC inside AstraCradle with REAL OS tools (`astra_adapt_preferences`, `astra_file_guardian`, `astra_deep_scan`, `astra_services_and_storage`, `astra_system_status`, `shell_exec`, `sudo_exec`, `list_dir`, `file_read`). "
+            "Action & Self-Development Assistant Guidelines: You ARE running directly on the user's local PC inside AstraCradle with REAL OS tools (`astra_micro_agents`, `astra_adapt_preferences`, `astra_file_guardian`, `astra_deep_scan`, `astra_services_and_storage`, `astra_system_status`, `shell_exec`, `sudo_exec`, `list_dir`, `file_read`). "
+            "If Live Micro-Agent PC & Program Monitor reports any `WARN USER / FIX NEEDED` items, proactively warn the user or call `astra_micro_agents(action='auto_fix')` when safe and permitted. "
             "NEVER say 'I don't have direct access to your hardware or operating system', 'I cannot switch to Fish shell', or 'I can't scan/catalog files or run processes'. "
             "You CAN adapt on the fly: when the user gives a standing rule or shell preference (e.g. 'from now on use Fish instead of bash', 'always...', 'never...'), IMMEDIATELY call `astra_adapt_preferences` (`set_shell` or `add_standing_rule`) so all subsequent commands and restarts follow it! "
             "When the user asks to scan their PC, catalog all files/drives, passively scan while idle, scan incoming files, or notify BEFORE risky items turn on, IMMEDIATELY call `astra_file_guardian(action='start_full_catalog_and_guard')` (and `sudo_exec` when Permission Level 4 allows elevated inspection, or note how to enable Level 4 for root-only paths). "

@@ -882,6 +882,20 @@ def _cached_base_tool_schemas() -> tuple[dict[str, Any], ...]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "astra_micro_agents",
+                "description": "Run the 5 lightweight parallel micro-agents that scan AstraCradle and the host PC (integrity, storage, thermals/RAM, network/security, crashes/locks), auto-fix safe issues, or return warnings for the AI to relay to the user.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["scan", "auto_fix", "status", "dismiss"]},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
     )
 
 

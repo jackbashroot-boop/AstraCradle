@@ -180,6 +180,18 @@ def run_cli(args: argparse.Namespace) -> int:
             print(f"  [WARNING] {warn}")
         return 0 if rep.ok else 1
 
+    if args.micro_agents:
+        from .core.micro_agents import MicroAgentOrchestrator
+
+        orch = MicroAgentOrchestrator(cfg_mgr, journal)
+        rep = orch.run_scan(cfg, auto_fix=True)
+        print(rep.summary)
+        for fix in rep.auto_fixed:
+            print(f"  [AUTO-FIX] {fix}")
+        for warn in rep.ai_warnings:
+            print(f"  [AI-WARN] {warn}")
+        return 0 if rep.ok else 1
+
     if args.deps_status:
         from .core.dependency_library import DependencyLibraryManager
 
@@ -1208,6 +1220,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dual-link", action="store_true", help="Inspect/plan Dual-Link Hold (Ethernet primary + Wi-Fi standby or dual Wi-Fi channels / Wi-Fi 7 MLO).")
     parser.add_argument("--stream-optimize", action="store_true", help="Audit Direct & Astra-Assisted Sunshine/Moonlight paths, Tailscale DERP relays, MTU & UDP buffers.")
     parser.add_argument("--self-defense", action="store_true", help="Run Active Self-Defense & Host Protection sweep (config/permissions/UPnP/hosts/BadUSB).")
+    parser.add_argument("--micro-agents", action="store_true", help="Run 5 parallel Micro-Agents to scan AstraCradle + host PC, auto-fix safe issues & warn AI.")
     parser.add_argument("--scan-rf-waves", action="store_true", help="Scan live RX/TX bandwidth & 2.4/5/6 GHz + Bluetooth radio waves.")
     parser.add_argument("--scan-catalog", action="store_true", help="Scan all mounted drives & programs into SQLite catalog and check Known-Issues DB.")
     parser.add_argument("--passive-check", action="store_true", help="Run low-CPU passive incremental file check & detect newly installed programs.")
@@ -1358,6 +1371,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dual_link
         or args.stream_optimize
         or args.self_defense
+        or args.micro_agents
         or args.failover_tick
         or args.failover_watch
         or args.deps_status
