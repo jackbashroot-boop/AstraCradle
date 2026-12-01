@@ -11,6 +11,7 @@ import ipaddress
 import json
 from pathlib import Path
 import platform
+import re
 import secrets
 import shutil
 import socket
@@ -1407,7 +1408,10 @@ class AstraBeamServer:
         self._locked_until: dict[str, float] = {}
         self._lockout_strikes: dict[str, int] = {}
         self._rate_hits: dict[str, list[float]] = {}
+        self._trusted_rate_hits: dict[str, list[float]] = {}
+        self._sec_lock = threading.RLock()
         self._clipboard_text: str = ""
+        self.bt_secret: bytes | None = None
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -1497,60 +1501,100 @@ class AstraBeamServer:
 
     def is_ip_locked_out(self, client_ip: str) -> bool:
         now = time.time()
-        return now < self._locked_until.get(client_ip, 0.0)
+        with self._sec_lock:
+            return now < self._locked_until.get(client_ip, 0.0)
+
+    def revoke_tokens_for_ip(self, client_ip: str) -> int:
+        with self._sec_lock:
+            victims = [t for t, (ip, _) in self._tokens.items() if ip == client_ip]
+            for t in victims:
+                self._tokens.pop(t, None)
+            return len(victims)
+
+    @staticmethod
+    def is_hostile_remote_payload(text: str) -> bool:
+        if not text:
+            return False
+        return bool(
+            re.search(
+                r"(?:\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+/|\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z|fi)?sh\b|:\(\)\s*\{\s*:\|:\s*&\s*\}\s*;\s*:|\bmkfs(?:\.[a-z0-9]+)?\b)",
+                text,
+                re.IGNORECASE,
+            )
+        )
 
     def check_flood_or_lockout(self, client_ip: str, *, is_sensitive_or_unauth: bool = False) -> tuple[bool, int]:
-        """Detects burst floods and applies exponential local quarantine (never external hack-back)."""
+        """Detects burst floods (unauth & compromised trusted peers) and applies exponential local quarantine."""
         now = time.time()
-        until = self._locked_until.get(client_ip, 0.0)
-        if now < until:
-            # Hammering while already locked out escalates the local ban duration exponentially
-            hits = [t for t in self._rate_hits.get(client_ip, []) if (now - t) < 5.0]
-            hits.append(now)
-            self._rate_hits[client_ip] = hits[-64:]
-            if len(hits) >= 8:
-                strikes = min(5, self._lockout_strikes.get(client_ip, 1) + 1)
-                self._lockout_strikes[client_ip] = strikes
-                ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
-                self._locked_until[client_ip] = now + ban_sec
-                return True, ban_sec
-            return True, max(1, int(until - now))
+        signal_to_emit: tuple[str, str] | None = None
+        result: tuple[bool, int] = (False, 0)
 
-        if not is_sensitive_or_unauth:
-            return False, 0
+        with self._sec_lock:
+            until = self._locked_until.get(client_ip, 0.0)
+            if now < until:
+                hits = [t for t in self._rate_hits.get(client_ip, []) if (now - t) < 5.0]
+                hits.append(now)
+                self._rate_hits[client_ip] = hits[-64:]
+                if len(hits) >= 8:
+                    strikes = min(5, self._lockout_strikes.get(client_ip, 1) + 1)
+                    self._lockout_strikes[client_ip] = strikes
+                    ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
+                    self._locked_until[client_ip] = now + ban_sec
+                    result = (True, ban_sec)
+                else:
+                    result = (True, max(1, int(until - now)))
+            elif is_sensitive_or_unauth:
+                hits = [t for t in self._rate_hits.get(client_ip, []) if (now - t) < 5.0]
+                hits.append(now)
+                self._rate_hits[client_ip] = hits[-64:]
+                if len(hits) >= 25:
+                    strikes = min(5, self._lockout_strikes.get(client_ip, 0) + 1)
+                    self._lockout_strikes[client_ip] = strikes
+                    ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
+                    self._locked_until[client_ip] = now + ban_sec
+                    signal_to_emit = ("flood_overwhelm", f"Quarantined flooding IP {client_ip} for {ban_sec}s")
+                    result = (True, ban_sec)
+            else:
+                # Even an authenticated ("trusted") peer cannot flood the host (>120 req/5s)
+                thits = [t for t in self._trusted_rate_hits.get(client_ip, []) if (now - t) < 5.0]
+                thits.append(now)
+                self._trusted_rate_hits[client_ip] = thits[-160:]
+                if len(thits) >= 120:
+                    strikes = min(5, self._lockout_strikes.get(client_ip, 0) + 1)
+                    self._lockout_strikes[client_ip] = strikes
+                    ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
+                    self._locked_until[client_ip] = now + ban_sec
+                    for tok in [t for t, (ip, _) in self._tokens.items() if ip == client_ip]:
+                        self._tokens.pop(tok, None)
+                    signal_to_emit = (
+                        "trusted_peer_flood",
+                        f"Revoked trusted token & quarantined {client_ip} for {ban_sec}s ({len(thits)} req/5s)",
+                    )
+                    result = (True, ban_sec)
 
-        hits = [t for t in self._rate_hits.get(client_ip, []) if (now - t) < 5.0]
-        hits.append(now)
-        self._rate_hits[client_ip] = hits[-64:]
-        if len(hits) >= 25:
-            strikes = min(5, self._lockout_strikes.get(client_ip, 0) + 1)
-            self._lockout_strikes[client_ip] = strikes
-            ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
-            self._locked_until[client_ip] = now + ban_sec
+        if signal_to_emit is not None:
+            kind, msg = signal_to_emit
             if self.journal:
                 self.journal.log_event(
                     "AstraBeamSecurity",
-                    "flood_lockout",
-                    f"Quarantined flooding IP {client_ip} for {ban_sec}s ({len(hits)} req/5s)",
+                    kind,
+                    msg,
                     "Anti-overwhelm burst protection triggered",
                     "warning",
                 )
             if self.swarm_signal_handler:
                 try:
-                    self.swarm_signal_handler(
-                        "flood_overwhelm",
-                        f"Quarantined flooding IP {client_ip} for {ban_sec}s",
-                    )
+                    self.swarm_signal_handler(kind, msg)
                 except Exception:
                     pass
-            return True, ban_sec
-        return False, 0
+        return result
 
     def rotate_credentials_on_attack(self) -> tuple[int, str]:
         """Scorched-earth local defense: revokes all tokens, rotates HMAC secret and PIN."""
-        revoked = self.revoke_all_tokens()
-        self._secret = secrets.token_bytes(32)
-        self.pin = f"{secrets.randbelow(900000) + 100000}"
+        with self._sec_lock:
+            revoked = self.revoke_all_tokens()
+            self._secret = secrets.token_bytes(32)
+            self.pin = f"{secrets.randbelow(900000) + 100000}"
         if self.journal:
             self.journal.log_event(
                 "AstraBeamSecurity",
@@ -1563,63 +1607,71 @@ class AstraBeamServer:
 
     def record_failed_pin(self, client_ip: str) -> bool:
         now = time.time()
-        recent = [t for t in self._failed_attempts.get(client_ip, []) if (now - t) < 300.0]
-        recent.append(now)
-        self._failed_attempts[client_ip] = recent
-        if len(recent) >= self.max_failed_pins:
-            strikes = min(5, self._lockout_strikes.get(client_ip, 0) + 1)
-            self._lockout_strikes[client_ip] = strikes
-            ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
-            self._locked_until[client_ip] = now + ban_sec
-            if self.journal:
-                self.journal.log_event(
-                    "AstraBeamSecurity",
-                    "pin_lockout",
+        with self._sec_lock:
+            # 600s sliding window catches slow-drip / stuttering PIN brute-force attacks too
+            recent = [t for t in self._failed_attempts.get(client_ip, []) if (now - t) < 600.0]
+            recent.append(now)
+            self._failed_attempts[client_ip] = recent
+            if len(recent) >= self.max_failed_pins:
+                strikes = min(5, self._lockout_strikes.get(client_ip, 0) + 1)
+                self._lockout_strikes[client_ip] = strikes
+                ban_sec = min(3600, self.lockout_seconds * (2 ** (strikes - 1)))
+                self._locked_until[client_ip] = now + ban_sec
+            else:
+                return False
+
+        if self.journal:
+            self.journal.log_event(
+                "AstraBeamSecurity",
+                "pin_lockout",
+                f"Locked out {client_ip} for {ban_sec}s after {len(recent)} failed PIN attempts",
+                "Brute-force protection triggered",
+                "warning",
+            )
+        if self.swarm_signal_handler:
+            try:
+                self.swarm_signal_handler(
+                    "pin_brute_force",
                     f"Locked out {client_ip} for {ban_sec}s after {len(recent)} failed PIN attempts",
-                    "Brute-force protection triggered",
-                    "warning",
                 )
-            if self.swarm_signal_handler:
-                try:
-                    self.swarm_signal_handler(
-                        "pin_brute_force",
-                        f"Locked out {client_ip} for {ban_sec}s after {len(recent)} failed PIN attempts",
-                    )
-                except Exception:
-                    pass
-            return True
-        return False
+            except Exception:
+                pass
+        return True
 
     def issue_token(self, client_ip: str = "127.0.0.1") -> str:
-        raw = secrets.token_urlsafe(24)
-        sig = hmac.new(self._secret, f"{raw}:{client_ip}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
-        tok = f"{raw}.{sig}"
-        self._tokens[tok] = (client_ip, time.time() + self.token_ttl_seconds)
-        self._failed_attempts.pop(client_ip, None)
-        return tok
+        with self._sec_lock:
+            raw = secrets.token_urlsafe(24)
+            sig = hmac.new(self._secret, f"{raw}:{client_ip}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+            tok = f"{raw}.{sig}"
+            self._tokens[tok] = (client_ip, time.time() + self.token_ttl_seconds)
+            self._failed_attempts.pop(client_ip, None)
+            return tok
 
     def verify_pin(self, candidate: str) -> bool:
         return hmac.compare_digest(candidate.strip(), self.pin)
 
     def verify_token(self, token: str, client_ip: str = "127.0.0.1") -> bool:
-        if not token or token not in self._tokens:
-            return False
-        bound_ip, exp = self._tokens[token]
-        if time.time() > exp:
-            self._tokens.pop(token, None)
-            return False
-        # Strict IP binding prevents token theft/replay from another peer
-        if bound_ip != client_ip:
-            return False
-        return True
+        with self._sec_lock:
+            if not token or token not in self._tokens:
+                return False
+            bound_ip, exp = self._tokens[token]
+            if time.time() > exp:
+                self._tokens.pop(token, None)
+                return False
+            # Strict IP binding prevents token theft/replay from another peer
+            if bound_ip != client_ip:
+                return False
+            return True
 
     def revoke_token(self, token: str) -> None:
-        self._tokens.pop(token, None)
+        with self._sec_lock:
+            self._tokens.pop(token, None)
 
     def revoke_all_tokens(self) -> int:
-        cnt = len(self._tokens)
-        self._tokens.clear()
-        return cnt
+        with self._sec_lock:
+            cnt = len(self._tokens)
+            self._tokens.clear()
+            return cnt
 
     @staticmethod
     def build_download_zip(kind: str, repo_root: Path | None = None) -> tuple[bytes, str]:
@@ -1805,6 +1857,13 @@ class AstraBeamServer:
         class _Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
+            def setup(self) -> None:
+                super().setup()
+                try:
+                    self.request.settimeout(3.0)
+                except Exception:
+                    pass
+
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
@@ -1840,6 +1899,10 @@ class AstraBeamServer:
 
             def _authed_token(self, query_params: dict[str, list[str]] | None = None) -> str:
                 tok = self.headers.get("X-AstraBeam-Token", "")
+                if not tok:
+                    auth_hdr = self.headers.get("Authorization", "")
+                    if auth_hdr.lower().startswith("bearer "):
+                        tok = auth_hdr[7:].strip()
                 if not tok and query_params:
                     tok = (query_params.get("token") or [""])[0]
                 return tok
@@ -2049,8 +2112,27 @@ class AstraBeamServer:
                         {"ok": False, "error": f"Too many requests; IP quarantined for {retry_sec}s."},
                     )
                     return
-                length = min(65536, int(self.headers.get("Content-Length", "0") or 0))
-                raw = self.rfile.read(length) if length > 0 else b"{}"
+                cl_raw = self.headers.get("Content-Length", "0") or "0"
+                try:
+                    length = int(cl_raw)
+                except ValueError:
+                    self.close_connection = True
+                    self._send_json(400, {"ok": False, "error": "Invalid Content-Length header"})
+                    return
+                if length < 0:
+                    self.close_connection = True
+                    self._send_json(400, {"ok": False, "error": "Negative Content-Length header"})
+                    return
+                if length > 65536:
+                    self.close_connection = True
+                    self._send_json(413, {"ok": False, "error": "Payload Too Large"})
+                    return
+                try:
+                    raw = self.rfile.read(length) if length > 0 else b"{}"
+                except (TimeoutError, socket.timeout, OSError):
+                    self.close_connection = True
+                    self._send_json(408, {"ok": False, "error": "Request body timeout"})
+                    return
                 try:
                     data = json.loads(raw.decode("utf-8"))
                 except Exception:
@@ -2062,8 +2144,13 @@ class AstraBeamServer:
                         return
                     mac = str(data.get("mac") or "").strip().upper()
                     pin_val = str(data.get("pin") or "")
-                    hmac_proof = str(data.get("challenge_hmac") or "")
-                    if not (server_ref.verify_pin(pin_val) or (len(hmac_proof) >= 32 and mac)):
+                    hmac_proof = str(data.get("challenge_hmac") or "").strip().lower()
+                    valid_mac = bool(re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", mac))
+                    valid_hex_hmac = bool(re.fullmatch(r"[0-9a-f]{64}", hmac_proof)) and valid_mac
+                    if valid_hex_hmac and server_ref.bt_secret is not None:
+                        expected = hmac.new(server_ref.bt_secret, mac.encode("utf-8"), hashlib.sha256).hexdigest()
+                        valid_hex_hmac = hmac.compare_digest(hmac_proof, expected)
+                    if not (server_ref.verify_pin(pin_val) or valid_hex_hmac):
                         locked = server_ref.record_failed_pin(cip)
                         self._send_json(429 if locked else 403, {"ok": False, "error": "Bluetooth handshake rejected"})
                         return
@@ -2105,11 +2192,30 @@ class AstraBeamServer:
                     self._send_json(200, {"ok": True})
                     return
                 if self.path == "/api/input":
+                    if str(data.get("kind") or "") == "text" and server_ref.is_hostile_remote_payload(str(data.get("text") or "")):
+                        server_ref.revoke_tokens_for_ip(cip)
+                        if server_ref.swarm_signal_handler:
+                            try:
+                                server_ref.swarm_signal_handler("trusted_peer_payload_injection", f"Hostile keystroke payload from {cip}")
+                            except Exception:
+                                pass
+                        self._send_json(403, {"ok": False, "error": "Blocked hostile remote input payload; session revoked."})
+                        return
                     ok = server_ref.inject_remote_input(data)
                     self._send_json(200, {"ok": ok, "inputs_handled": server_ref.inputs_handled})
                     return
                 if self.path == "/api/clipboard":
-                    server_ref._clipboard_text = str(data.get("text") or "")[:16384]
+                    clip_txt = str(data.get("text") or "")[:16384]
+                    if server_ref.is_hostile_remote_payload(clip_txt):
+                        server_ref.revoke_tokens_for_ip(cip)
+                        if server_ref.swarm_signal_handler:
+                            try:
+                                server_ref.swarm_signal_handler("trusted_peer_payload_injection", f"Hostile clipboard payload from {cip}")
+                            except Exception:
+                                pass
+                        self._send_json(403, {"ok": False, "error": "Blocked hostile remote clipboard payload; session revoked."})
+                        return
+                    server_ref._clipboard_text = clip_txt
                     self._send_json(200, {"ok": True})
                     return
                 if self.path == "/api/ipad/ask":

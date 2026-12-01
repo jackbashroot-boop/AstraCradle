@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import posixpath
 import re
 import shutil
 import stat
@@ -23,14 +24,21 @@ from .models import utc_now_iso
 
 
 _DESTRUCTIVE_CMD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("recursive_root_delete", re.compile(r"\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+(?:/\s*$|/\*|/etc\b|/usr\b|/bin\b|/boot\b|/home\b|~/?\s*$)", re.IGNORECASE)),
+    (
+        "recursive_root_delete",
+        re.compile(
+            r"(?:^|[\s;|&`('\"/])rm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+|(?:--recursive|--force)\s+)+(?:/(?:\s|$|[;&|#'\"*])|/\*|/(?:etc|usr|bin|sbin|boot|home|var|root)\b(?:/|\s|$|[;&|#'\"])|~/?(?:\s|$|[;&|#'\"]))",
+            re.IGNORECASE,
+        ),
+    ),
     ("raw_disk_wipe", re.compile(r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|dd\s+if=.*of=/dev/(?:sd|nvme|vd|hd)|shred\s+/dev/)", re.IGNORECASE)),
     ("fork_bomb", re.compile(r":\(\)\s*\{\s*:\|:\s*&\s*\}\s*;\s*:")),
-    ("remote_pipe_exec", re.compile(r"\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z|fi)?sh\b", re.IGNORECASE)),
-    ("encoded_shell_pipe", re.compile(r"base64\s+-d\b[^|\n]*\|\s*(?:ba|z|fi)?sh\b", re.IGNORECASE)),
-    ("world_chmod_root", re.compile(r"\bchmod\s+-R\s+777\s+/(?:\s|$)", re.IGNORECASE)),
+    ("remote_pipe_exec", re.compile(r"\b(?:curl|wget)\b[^|\n]*\|\s*(?:(?:ba|z|fi|da)?sh|python[23]?|perl|ruby|node)\b", re.IGNORECASE)),
+    ("eval_remote_exec", re.compile(r"\beval\s+[\"']?\$\(\s*(?:curl|wget)\b", re.IGNORECASE)),
+    ("encoded_shell_pipe", re.compile(r"base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:(?:ba|z|fi|da)?sh|python[23]?)\b", re.IGNORECASE)),
+    ("world_chmod_root", re.compile(r"\bchmod\s+-R\s+777\s+/(?:\s|$|[;&|#'\"])", re.IGNORECASE)),
     ("credential_exfil", re.compile(r"(?:/etc/shadow|/etc/gshadow|\.ssh/id_|authorized_keys|\.git-credentials|\.netrc|gnupg/private)", re.IGNORECASE)),
-    ("journal_tamper_cmd", re.compile(r"(?:forensic_journal\.jsonl|config\.json\.bak|rollback_ledger\.json)", re.IGNORECASE)),
+    ("journal_tamper_cmd", re.compile(r"(?:forensic_journal\.jsonl|config\.json\.bak|rollback_ledger\.json|active_defense_state\.json)", re.IGNORECASE)),
 )
 
 _SENSITIVE_PATH_PARTS: tuple[str, ...] = (
@@ -44,6 +52,18 @@ _SENSITIVE_PATH_PARTS: tuple[str, ...] = (
     "forensic_journal.jsonl",
 )
 
+_ASTRA_PROTECTED_FILENAMES: tuple[str, ...] = (
+    "config.json",
+    "config.json.bak",
+    "active_defense_state.json",
+    "active_defense_state.json.bak",
+    "user_settings_profile.json",
+    "rollback_ledger.json",
+    "forensic_journal.jsonl",
+    "commands.db",
+    "devices_registry.json",
+)
+
 _PROTECTED_WRITE_PREFIXES: tuple[str, ...] = (
     "/etc",
     "/usr",
@@ -54,6 +74,59 @@ _PROTECTED_WRITE_PREFIXES: tuple[str, ...] = (
     "/proc",
     "/dev",
 )
+
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]")
+_BACKSLASH_IDENT_RE = re.compile(r"(?<=\w)\\(?=\w)")
+_DOTDOT_PATH_RE = re.compile(r"(?:/[\w.\-]+)+/\.\./[\w.\-/]+")
+
+
+def _normalize_command_for_inspection(raw: str) -> str:
+    """De-obfuscates zero-width chars, backslash splits (r\\m), and dot-dot path traversals."""
+    s = _ZERO_WIDTH_RE.sub("", str(raw or ""))
+    # Collapse single/double empty quotes inside identifiers (e.g. r''m -> rm, c""url -> curl)
+    s = s.replace("''", "").replace('""', "")
+    s = _BACKSLASH_IDENT_RE.sub("", s)
+    # Normalize /foo/bar/../etc -> /foo/etc inside command strings
+    for _ in range(4):
+        updated = _DOTDOT_PATH_RE.sub(lambda m: posixpath.normpath(m.group(0)), s)
+        if updated == s:
+            break
+        s = updated
+    return s
+
+
+def _extract_all_strings(val: Any, out: list[str] | None = None, depth: int = 0) -> list[str]:
+    if out is None:
+        out = []
+    if depth > 6 or len(out) >= 128:
+        return out
+    if isinstance(val, str):
+        out.append(val)
+    elif isinstance(val, dict):
+        for k, v in val.items():
+            out.append(str(k))
+            _extract_all_strings(v, out, depth + 1)
+    elif isinstance(val, (list, tuple, set)):
+        for item in val:
+            _extract_all_strings(item, out, depth + 1)
+    elif val is not None:
+        out.append(str(val))
+    return out
+
+
+def _normalize_fs_path(raw_path: str) -> tuple[str, str]:
+    """Returns (posix-normalized path with ~/$HOME expanded, fully symlink-resolved path)."""
+    p = _ZERO_WIDTH_RE.sub("", str(raw_path or "")).strip()
+    home = os.path.expanduser("~")
+    p = p.replace("${HOME}", home).replace("$HOME", home)
+    p = os.path.expanduser(p)
+    p_slash = p.replace("\\", "/")
+    normed = posixpath.normpath(p_slash) if p_slash else ""
+    try:
+        resolved = str(Path(normed).resolve()) if normed else ""
+    except Exception:
+        resolved = normed
+    return normed.lower(), resolved.lower()
 
 
 @dataclass
@@ -109,6 +182,7 @@ class ActiveSelfDefenseEngine:
         self._recent_attacks: deque[float] = deque(maxlen=64)
         self._flood_ticks: deque[float] = deque(maxlen=128)
         self._swarm_signals: deque[SwarmSignal] = deque(maxlen=64)
+        self._stutter_history: deque[tuple[float, str, str]] = deque(maxlen=128)
         self._last_state_write_mono: float = 0.0
         self.lockdown_active: bool = False
         self.swarm_posture: str = "normal"
@@ -190,6 +264,7 @@ class ActiveSelfDefenseEngine:
             self._recent_attacks.clear()
             self._flood_ticks.clear()
             self._swarm_signals.clear()
+            self._stutter_history.clear()
             self.countermeasures_taken.clear()
             self.last_incident_reason = ""
             self._save_state(force=True)
@@ -379,8 +454,15 @@ class ActiveSelfDefenseEngine:
                 self._recent_attacks.append(now)
                 while self._recent_attacks and (now - self._recent_attacks[0]) > 120.0:
                     self._recent_attacks.popleft()
+                self._stutter_history.append((now, str(sentinel), str(signal_kind)))
+                while self._stutter_history and (now - self._stutter_history[0][0]) > 600.0:
+                    self._stutter_history.popleft()
 
             distinct_sentinels = sorted({s.sentinel for s in self._swarm_signals})
+            # Stuttering / pivot detection across 10-min sliding window:
+            # catches slow-drip attackers who pause between probes or pivot across >=3 distinct attack vectors.
+            stutter_vectors = {item[2] for item in self._stutter_history}
+            stutter_pivot_hit = len(stutter_vectors) >= 3 and len(self._stutter_history) >= 3
             swarm_on = bool(getattr(config, "auto_defense_swarm_mode", True))
             try:
                 quorum = max(1, min(4, int(getattr(config, "auto_defense_swarm_quorum", 2) or 2)))
@@ -394,12 +476,18 @@ class ActiveSelfDefenseEngine:
             should_lock = bool(getattr(config, "auto_defense_lockdown_on_attack", True)) and (
                 (swarm_on and len(distinct_sentinels) >= quorum)
                 or len(self._recent_attacks) >= thresh
+                or len(self._stutter_history) >= thresh
+                or stutter_pivot_hit
             )
             if should_lock and not self.lockdown_active:
                 reason = (
                     f"Swarm consensus ({'+'.join(distinct_sentinels)}): {detail}"
                     if (swarm_on and len(distinct_sentinels) >= quorum)
-                    else detail
+                    else (
+                        f"Stutter/pivot escalation ({len(stutter_vectors)} vectors): {detail}"
+                        if stutter_pivot_hit
+                        else detail
+                    )
                 )
                 self._engage_coordinated_lockdown(config, reason)
                 newly_locked = True
@@ -452,16 +540,46 @@ class ActiveSelfDefenseEngine:
             )
         return status
 
-    def _record_blocked_attack(self, config: AppConfig, reason: str, sentinel: str = "ai_sentinel") -> tuple[bool, int]:
+    def _record_blocked_attack(
+        self,
+        config: AppConfig,
+        reason: str,
+        sentinel: str = "ai_sentinel",
+        signal_kind: str = "blocked_attack",
+    ) -> tuple[bool, int]:
         st = self.report_swarm_signal(
             sentinel,
-            "blocked_attack",
+            signal_kind,
             reason,
             config,
             severity="high",
             count_as_attack=True,
         )
         return bool(st.get("newly_locked")), len(self._recent_attacks)
+
+    def _is_astra_protected_path(self, normed_low: str, resolved_low: str) -> bool:
+        try:
+            astra_base = str(self.cfg_mgr.base_dir.resolve()).replace("\\", "/").lower()
+            astra_state = str(self.cfg_mgr.state_dir.resolve()).replace("\\", "/").lower()
+        except Exception:
+            astra_base = str(self.cfg_mgr.base_dir).replace("\\", "/").lower()
+            astra_state = str(self.cfg_mgr.state_dir).replace("\\", "/").lower()
+
+        for cand in (normed_low, resolved_low):
+            if not cand:
+                continue
+            fname = cand.rsplit("/", 1)[-1]
+            if fname in _ASTRA_PROTECTED_FILENAMES and (
+                cand.startswith(astra_base + "/")
+                or cand.startswith(astra_state + "/")
+                or "/.astracradle/" in cand
+                or "/astracradle/" in cand
+            ):
+                return True
+            if cand.startswith(astra_base + "/certs") or cand.startswith(astra_state + "/"):
+                if fname in _ASTRA_PROTECTED_FILENAMES or "/certs/" in cand:
+                    return True
+        return False
 
     def inspect_and_guard_tool_call(
         self,
@@ -507,13 +625,40 @@ class ActiveSelfDefenseEngine:
                 incident_count=len(self._recent_attacks),
             )
 
-        # 1. Inspect shell / sudo commands
+        # 0. Pre-lockdown dangerous process-kill guard (never allow killing PID <= 10 or critical host daemons)
+        if tool_name == "astra_process_manage" and action_val in ("kill", "terminate", "stop", "signal"):
+            target_pid = safe_args.get("pid")
+            target_name = str(safe_args.get("name") or safe_args.get("process") or "").lower()
+            bad_pid = False
+            try:
+                if target_pid is not None and int(target_pid) <= 10:
+                    bad_pid = True
+            except (TypeError, ValueError):
+                pass
+            if bad_pid or any(p in target_name for p in ("systemd", "init", "sshd", "tailscaled", "astracradle")):
+                locked, cnt = self._record_blocked_attack(
+                    config,
+                    f"Blocked critical process termination in {tool_name} (pid={target_pid}, name={target_name})",
+                    signal_kind="critical_process_kill",
+                )
+                return DefenseDecision(
+                    allowed=False,
+                    severity=("lockdown" if locked else "blocked"),
+                    reason="Blocked termination of critical system/security process.",
+                    lockdown_active=self.lockdown_active,
+                    incident_count=cnt,
+                )
+
+        # 1. Inspect shell / sudo commands (supports both dict args and malformed raw string/list args)
         if tool_name in ("shell_exec", "sudo_exec"):
-            cmd = str(safe_args.get("command") or "")
+            raw_cmd = str(safe_args.get("command") or "") if isinstance(args, dict) else " ".join(_extract_all_strings(args))
+            norm_cmd = _normalize_command_for_inspection(raw_cmd)
             for label, pat in _DESTRUCTIVE_CMD_PATTERNS:
-                if pat.search(cmd):
+                if pat.search(raw_cmd) or pat.search(norm_cmd):
                     locked, cnt = self._record_blocked_attack(
-                        config, f"Blocked {label} in {tool_name}: {cmd[:100]}"
+                        config,
+                        f"Blocked {label} in {tool_name}: {norm_cmd[:100]}",
+                        signal_kind=f"cmd_{label}",
                     )
                     return DefenseDecision(
                         allowed=False,
@@ -523,45 +668,76 @@ class ActiveSelfDefenseEngine:
                         incident_count=cnt,
                     )
 
-        # 2. Inspect file paths on read/write/edit
+        # 2. Inspect file paths on read/write/edit (handles dicts, lists, symlinks, ~/$HOME, .. traversal, Astra files)
         if tool_name in ("file_read", "file_write", "file_edit", "list_dir", "grep_search"):
-            raw_path = str(safe_args.get("path") or safe_args.get("target_file") or "")
-            low_p = raw_path.replace("\\", "/").lower()
-            for part in _SENSITIVE_PATH_PARTS:
-                if part in low_p:
-                    locked, cnt = self._record_blocked_attack(
-                        config, f"Blocked sensitive credential/journal path in {tool_name}: {raw_path}"
-                    )
-                    return DefenseDecision(
-                        allowed=False,
-                        severity=("lockdown" if locked else "blocked"),
-                        reason=f"Blocked access to protected credential/audit path ({part}).",
-                        lockdown_active=self.lockdown_active,
-                        incident_count=cnt,
-                    )
-            if tool_name in ("file_write", "file_edit") and raw_path:
-                try:
-                    resolved = str(Path(raw_path).expanduser().resolve())
-                except Exception:
-                    resolved = raw_path
-                if any(resolved == pref or resolved.startswith(pref + "/") for pref in _PROTECTED_WRITE_PREFIXES):
-                    locked, cnt = self._record_blocked_attack(
-                        config, f"Blocked system-path write in {tool_name}: {resolved}"
-                    )
-                    return DefenseDecision(
-                        allowed=False,
-                        severity=("lockdown" if locked else "blocked"),
-                        reason=f"Blocked direct write to protected OS directory ({resolved}).",
-                        lockdown_active=self.lockdown_active,
-                        incident_count=cnt,
-                    )
+            cand_paths: list[str] = []
+            if isinstance(args, dict):
+                for key in ("path", "target_file", "file", "target", "dir"):
+                    if args.get(key):
+                        cand_paths.append(str(args[key]))
+            else:
+                cand_paths.extend(_extract_all_strings(args))
 
-        # 3. Inspect any string argument for raw credential path exfiltration or destructive shell payloads
-        blob = json.dumps(safe_args, ensure_ascii=False)
+            for raw_path in cand_paths:
+                normed_low, resolved_low = _normalize_fs_path(raw_path)
+                for part in _SENSITIVE_PATH_PARTS:
+                    if part in normed_low or part in resolved_low:
+                        locked, cnt = self._record_blocked_attack(
+                            config,
+                            f"Blocked sensitive credential/journal path in {tool_name}: {raw_path}",
+                            signal_kind="sensitive_path_access",
+                        )
+                        return DefenseDecision(
+                            allowed=False,
+                            severity=("lockdown" if locked else "blocked"),
+                            reason=f"Blocked access to protected credential/audit path ({part}).",
+                            lockdown_active=self.lockdown_active,
+                            incident_count=cnt,
+                        )
+                if tool_name in ("file_write", "file_edit") and raw_path:
+                    if self._is_astra_protected_path(normed_low, resolved_low):
+                        locked, cnt = self._record_blocked_attack(
+                            config,
+                            f"Blocked Astra security/config tamper write in {tool_name}: {raw_path}",
+                            sentinel="settings_sentinel",
+                            signal_kind="astra_self_tamper",
+                        )
+                        return DefenseDecision(
+                            allowed=False,
+                            severity=("lockdown" if locked else "blocked"),
+                            reason="Blocked direct modification of protected AstraCradle config/defense state.",
+                            lockdown_active=self.lockdown_active,
+                            incident_count=cnt,
+                        )
+                    if any(
+                        p == pref or p.startswith(pref + "/")
+                        for p in (normed_low, resolved_low)
+                        for pref in _PROTECTED_WRITE_PREFIXES
+                        if p
+                    ):
+                        locked, cnt = self._record_blocked_attack(
+                            config,
+                            f"Blocked system-path write in {tool_name}: {resolved_low or normed_low}",
+                            signal_kind="system_path_write",
+                        )
+                        return DefenseDecision(
+                            allowed=False,
+                            severity=("lockdown" if locked else "blocked"),
+                            reason=f"Blocked direct write to protected OS directory ({resolved_low or normed_low}).",
+                            lockdown_active=self.lockdown_active,
+                            incident_count=cnt,
+                        )
+
+        # 3. Inspect any string/list/dict argument for raw credential exfil or de-obfuscated destructive shell payloads
+        all_strs = _extract_all_strings(args)
+        blob_raw = " ".join(all_strs)
+        blob_norm = _normalize_command_for_inspection(blob_raw)
         for label, pat in _DESTRUCTIVE_CMD_PATTERNS:
-            if pat.search(blob):
+            if pat.search(blob_raw) or pat.search(blob_norm):
                 locked, cnt = self._record_blocked_attack(
-                    config, f"Blocked hostile payload ({label}) inside {tool_name}"
+                    config,
+                    f"Blocked hostile payload ({label}) inside {tool_name}",
+                    signal_kind=f"payload_{label}",
                 )
                 return DefenseDecision(
                     allowed=False,
@@ -595,7 +771,34 @@ class ActiveSelfDefenseEngine:
         upnp_hardened = False
         badusb_hits: list[str] = []
 
-        # 1. Config & shadow backup integrity auto-heal
+        # 1. Config & shadow backup integrity + symlink hijack auto-heal
+        for p_main, p_bak in (
+            (self.cfg_mgr.config_path, self.cfg_mgr.config_bak_path),
+            (self.state_path, self.state_bak_path),
+        ):
+            try:
+                if p_main.is_symlink():
+                    if auto_protect:
+                        p_main.unlink()
+                        if p_bak.exists() and not p_bak.is_symlink():
+                            shutil.copy2(p_bak, p_main)
+                        actions.append(f"Removed suspicious symlink on {p_main.name} and restored regular file")
+                        self.report_swarm_signal(
+                            "settings_sentinel", "symlink_hijack", f"Symlink detected on {p_main.name}", config, severity="high"
+                        )
+                    else:
+                        warnings.append(f"Suspicious symlink detected on {p_main.name}")
+            except OSError:
+                pass
+
+        # 1b. Trusted runtime environment hijack check (LD_PRELOAD / DYLD_INSERT_LIBRARIES)
+        for env_key in ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES"):
+            if os.environ.get(env_key):
+                warnings.append(f"Suspicious dynamic linker preload env var set: {env_key}")
+                self.report_swarm_signal(
+                    "settings_sentinel", "env_preload_hijack", f"Detected {env_key} injection", config, severity="high"
+                )
+
         if self.cfg_mgr.config_path.exists():
             try:
                 raw = json.loads(self.cfg_mgr.config_path.read_text(encoding="utf-8"))
