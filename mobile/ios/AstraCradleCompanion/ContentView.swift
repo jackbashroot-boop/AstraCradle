@@ -263,8 +263,10 @@ struct ContentView: View {
     private var pairCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Connect iPad / iPhone to PC").font(.headline)
-            TextField("PC Tailscale or LAN IP (e.g. 100.77.94.72)", text: $client.host)
-                .keyboardType(.decimalPad)
+            TextField("PC Tailscale IP or MagicDNS (e.g. 100.77.94.72)", text: $client.host)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
                 .textFieldStyle(.roundedBorder)
             if !client.savedHosts.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {

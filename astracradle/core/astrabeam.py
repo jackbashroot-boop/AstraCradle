@@ -1438,6 +1438,15 @@ class AstraBeamServer:
                 san_items.append(f"IP:{self.bind_host}")
             except ValueError:
                 san_items.append(f"DNS:{self.bind_host}")
+        try:
+            ts_st = TailscaleDiscovery.get_status(timeout=1.0)
+            if ts_st.running:
+                if ts_st.self_ip and f"IP:{ts_st.self_ip}" not in san_items:
+                    san_items.append(f"IP:{ts_st.self_ip}")
+                if ts_st.magic_dns_name and f"DNS:{ts_st.magic_dns_name}" not in san_items:
+                    san_items.append(f"DNS:{ts_st.magic_dns_name}")
+        except Exception:
+            pass
         for item in extra_sans or []:
             if item and item not in san_items:
                 san_items.append(item)
