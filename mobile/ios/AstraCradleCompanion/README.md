@@ -1,18 +1,35 @@
-# AstraCradle iPadOS & iPhone Companion App
+# AstraCradle Native iOS & iPadOS App (No App Store Required)
 
-## Option 1 — Instant Install on Your iPad (Zero Xcode / No Mac Needed)
-1. Open **AstraCradle -> Remote Stream & Devices** on your PC and click **Start Secure Host** (port `47992`).
-2. On your **iPad** (over Tailscale or same Wi-Fi), open **Safari** to:
-   `https://<your-PC-Tailscale-or-LAN-IP>:47992/ipad`
-   *(For iPhone portrait layout, use `/iphone`.)*
-3. Tap **Show Details -> visit this website** to trust AstraBeam's local TLS certificate, then enter your 6-digit PIN.
-4. Tap **Share -> Add to Home Screen** — installs **Astra iPad** directly onto your iPad Home Screen with:
-   - **Control Deck**: PC Health Score, CPU/RAM/GPU/Wi-Fi, 1-Tap Fixes, Active Self-Defense Sweep, Self-Heal, and Profiles.
-   - **Sunshine & Moonlight Studio**: Launch `moonlight://`, optimize Sunshine for iPad/main monitor, restart Sunshine, audit stream paths, or apply **Tailscale MTU 1024** / **LAN 4K120**.
-   - **Screen & Pad**: Live PC viewer + iPad touch/Apple Pencil trackpad & keyboard.
-   - **Improve & Get Astra**: Ask **Stephen AI** on your PC, trigger **GitHub Updates + Pre-Load Verified Settings Reload**, or **Download AstraCradle Bundle (.zip)** / **Native iPad SwiftUI App (.zip)** straight into your iPad Files app.
+This is a **full native SwiftUI app** for **iPad & iPhone** (iOS/iPadOS 17.0+, universal `TARGETED_DEVICE_FAMILY = "1,2"`), complete with an Xcode project (`AstraCradleCompanion.xcodeproj`), AppIcon (`Assets.xcassets`), and sideloadable `.ipa` builder (`../build_ios_ipa.sh`).
 
-## Option 2 — Native Universal iPadOS + iOS SwiftUI Build (Xcode)
-1. With Xcode 15+ (or XcodeGen `xcodegen generate` using `project.yml`), open/create an **App** named `AstraCradleCompanion` (SwiftUI, Deployment Target iOS/iPadOS 17.0+, Device Family iPad & iPhone).
-2. Include `AstraCradleCompanionApp.swift`, `ContentView.swift`, `AstraBeamClient.swift`, and `Info.plist`.
-3. Build & run directly onto your **iPad** (or **iPhone**).
+---
+
+## Option 1 — Sideload the Native `.ipa` Without App Store (Works with Windows/Linux PC + Free Apple ID)
+You **do not** need the App Store or a $99/yr Apple Developer account:
+1. Build **`AstraCradleCompanion-unsigned.ipa`** using `mobile/ios/build_ios_ipa.sh` on any Mac (or via a free GitHub Actions `macos-latest` build).
+2. Sideload `AstraCradleCompanion-unsigned.ipa` onto your iPad or iPhone using:
+   - **[Sideloadly](https://sideloadly.io/)** (Windows / macOS — free, plug in iPad via USB or Wi-Fi and sign with your normal Apple ID), **or**
+   - **[SideStore](https://sideload.io/)** / **[AltStore](https://altstore.io/)** (installs directly on your iPad and auto-refreshes over Wi-Fi/Tailscale).
+3. Launch **AstraCradle** on your iPad, enter your PC's Tailscale/LAN IP + 6-digit AstraBeam PIN (`47992`), and you're connected over TLS.
+
+---
+
+## Option 2 — Build & Run Directly in Xcode (Free Personal Team)
+1. Double-click **`AstraCradleCompanion.xcodeproj`** on a Mac with Xcode 15+.
+2. Select your connected **iPad** or **iPhone** as the run destination, pick your free Apple ID under **Signing & Capabilities -> Team**, and press **Cmd + R**.
+3. On your iPad/iPhone, trust your Apple ID certificate in **Settings -> General -> VPN & Device Management**.
+
+---
+
+## Option 3 — Instant Safari Home-Screen Web App (Zero Sideloading)
+1. Start **AstraBeam Host** in AstraCradle on your PC (`Remote Stream & Devices`, port `47992`).
+2. On your **iPad**, open Safari to `https://<your-PC-Tailscale-or-LAN-IP>:47992/ipad` (or `/iphone`).
+3. Tap **Share -> Add to Home Screen**.
+
+---
+
+## Included Native Features
+- **Control Deck**: PC Equilibrium Score, CPU/RAM/GPU temps, Sunshine status, saved recent hosts, 1-Tap Fixes, Self-Defense Sweep, Self-Heal Check, and Situation Profiles.
+- **Sunshine & Moonlight**: 1-Tap `moonlight://` launcher, Optimize Sunshine for iPad, Restart Sunshine Host, Audit Stream Paths, Tailscale MTU `1024`, and LAN 4K120.
+- **Screen & Pad**: Live PC screen stream, Apple Pencil / touch trackpad, clipboard push/pull, and `ESC`/`TAB`/`ENTER`/`SPACE`/`DEL`/click keys.
+- **Improve & Get Astra**: Chat with **Stephen AI** on your PC, trigger **GitHub Updates + Pre-Load Verified Settings Reload**, or export **`AstraCradle-source.zip`** / **`AstraCradle-iPad-SwiftUI.zip`** straight to iPad Files.

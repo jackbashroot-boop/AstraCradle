@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var pin: String = ""
     @State private var textInput: String = ""
     @State private var aiPrompt: String = ""
+    @State private var lastDrag: CGSize = .zero
 
     var body: some View {
         TabView {
@@ -35,7 +36,17 @@ struct ContentView: View {
                     }
                     .padding()
                 }
-                .navigationTitle("AstraCradle iPad")
+                .navigationTitle("AstraCradle")
+                .toolbar {
+                    if !client.token.isEmpty {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Disconnect") {
+                                Task { await client.disconnect() }
+                            }
+                            .foregroundStyle(.red)
+                        }
+                    }
+                }
                 .task {
                     await client.refreshSummary()
                 }
@@ -65,65 +76,141 @@ struct ContentView: View {
                 Label("Moonlight", systemImage: "tv.and.mediabox")
             }
 
-            // 3. Screen & Touch / Pencil Pad
+            // 3. Screen & Touch / Apple Pencil Pad
             NavigationStack {
-                VStack(spacing: 12) {
-                    GeometryReader { geo in
-                        ZStack {
-                            if let img = client.currentFrame {
-                                Image(uiImage: img)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                                    .gesture(
-                                        DragGesture(minimumDistance: 0)
-                                            .onEnded { val in
-                                                let w = max(1.0, geo.size.width)
-                                                let h = max(1.0, geo.size.height)
-                                                Task {
-                                                    await client.sendInput([
-                                                        "kind": "click",
-                                                        "button": "left",
-                                                        "x": max(0, min(1, val.location.x / w)),
-                                                        "y": max(0, min(1, val.location.y / h)),
-                                                    ])
+                ScrollView {
+                    VStack(spacing: 12) {
+                        GeometryReader { geo in
+                            ZStack {
+                                if let img = client.currentFrame {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                                        .gesture(
+                                            DragGesture(minimumDistance: 0)
+                                                .onEnded { val in
+                                                    let w = max(1.0, geo.size.width)
+                                                    let h = max(1.0, geo.size.height)
+                                                    let nx = max(0, min(1, val.location.x / w))
+                                                    let ny = max(0, min(1, val.location.y / h))
+                                                    client.cursorX = nx
+                                                    client.cursorY = ny
+                                                    Task {
+                                                        await client.sendInput([
+                                                            "kind": "click",
+                                                            "button": "left",
+                                                            "x": nx,
+                                                            "y": ny,
+                                                        ])
+                                                    }
                                                 }
-                                            }
-                                    )
-                            } else {
+                                        )
+                                } else {
+                                    RoundedRectangle(cornerRadius: 14)
+                                        .fill(Color.white.opacity(0.06))
+                                        .overlay(Text("Tap Start Live View to stream PC").foregroundStyle(.secondary))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .frame(minHeight: 220, maxHeight: 420)
+
+                        HStack {
+                            Button(client.isStreaming ? "Pause View" : "Start Live View") {
+                                if client.isStreaming { client.stopScreenLoop() }
+                                else { client.startScreenLoop() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("Open Moonlight") {
+                                if let u = URL(string: "moonlight://") { openURL(u) }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+
+                        // Dedicated Touch / Apple Pencil Trackpad
+                        RoundedRectangle(cornerRadius: 14)
+                            .fill(Color.white.opacity(0.05))
+                            .overlay(
                                 RoundedRectangle(cornerRadius: 14)
-                                    .fill(Color.white.opacity(0.06))
-                                    .overlay(Text("Tap Start Live View to stream PC").foregroundStyle(.secondary))
+                                    .stroke(Color.cyan.opacity(0.35), lineWidth: 1)
+                            )
+                            .overlay(
+                                Text("Trackpad · Drag to move cursor · Tap to click")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            )
+                            .frame(height: 120)
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { val in
+                                        let dx = (val.translation.width - lastDrag.width) / 420.0
+                                        let dy = (val.translation.height - lastDrag.height) / 280.0
+                                        lastDrag = val.translation
+                                        if abs(dx) > 0.001 || abs(dy) > 0.001 {
+                                            Task { await client.moveCursor(dx: dx, dy: dy) }
+                                        }
+                                    }
+                                    .onEnded { val in
+                                        let dist = hypot(val.translation.width, val.translation.height)
+                                        lastDrag = .zero
+                                        if dist < 6 {
+                                            Task { await client.clickCursor(button: "left") }
+                                        }
+                                    }
+                            )
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(
+                                    [
+                                        ("L-Click", "click:left"),
+                                        ("R-Click", "click:right"),
+                                        ("ESC", "key:Escape"),
+                                        ("TAB", "key:Tab"),
+                                        ("ENTER", "key:Return"),
+                                        ("SPACE", "key:Space"),
+                                        ("DEL", "key:BackSpace"),
+                                    ],
+                                    id: \.0
+                                ) { label, cmd in
+                                    Button(label) {
+                                        Task {
+                                            if cmd.hasPrefix("click:") {
+                                                await client.clickCursor(button: String(cmd.dropFirst(6)))
+                                            } else {
+                                                await client.sendInput(["kind": "key", "key": String(cmd.dropFirst(4))])
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .frame(minHeight: 240, maxHeight: 480)
 
-                    HStack {
-                        Button(client.isStreaming ? "Pause View" : "Start Live View") {
-                            if client.isStreaming { client.stopScreenLoop() }
-                            else { client.startScreenLoop() }
+                        HStack {
+                            TextField("Type text or clipboard to PC...", text: $textInput)
+                                .textFieldStyle(.roundedBorder)
+                            Button("Send") {
+                                let txt = textInput
+                                textInput = ""
+                                Task { await client.sendInput(["kind": "text", "text": txt]) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("Clip") {
+                                Task {
+                                    if textInput.isEmpty {
+                                        textInput = await client.pullClipboard()
+                                    } else {
+                                        await client.pushClipboard(textInput)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.borderedProminent)
-                        Button("Open Moonlight") {
-                            if let u = URL(string: "moonlight://") { openURL(u) }
-                        }
-                        .buttonStyle(.bordered)
                     }
-
-                    HStack {
-                        TextField("Type text to PC...", text: $textInput)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Send") {
-                            let txt = textInput
-                            textInput = ""
-                            Task { await client.sendInput(["kind": "text", "text": txt]) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
+                    .padding()
                 }
-                .padding()
                 .navigationTitle("Screen & Input")
                 .onDisappear { client.stopScreenLoop() }
             }
@@ -179,6 +266,17 @@ struct ContentView: View {
             TextField("PC Tailscale or LAN IP (e.g. 100.77.94.72)", text: $client.host)
                 .keyboardType(.decimalPad)
                 .textFieldStyle(.roundedBorder)
+            if !client.savedHosts.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(client.savedHosts, id: \.self) { saved in
+                            Button(saved) { client.host = saved }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                        }
+                    }
+                }
+            }
             TextField("AstraBeam Port (default 47992)", text: $client.port)
                 .keyboardType(.numberPad)
                 .textFieldStyle(.roundedBorder)
@@ -266,8 +364,8 @@ struct ContentView: View {
 
     private var sunshineMoonlightCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Sunshine (PC) + Moonlight (iPad)").font(.headline)
-            Button("Open Moonlight on iPad") {
+            Text("Sunshine (PC) + Moonlight (iPad / iPhone)").font(.headline)
+            Button("Open Moonlight App") {
                 if let u = URL(string: "moonlight://") { openURL(u) }
             }
             .buttonStyle(.borderedProminent)
@@ -293,7 +391,7 @@ struct ContentView: View {
                     Task { await client.downloadBundle(kind: "astracradle-source.zip", suggestedName: "AstraCradle-source.zip") }
                 }
                 .buttonStyle(.borderedProminent)
-                Button("Download iPad Xcode App (.zip)") {
+                Button("Download iOS Xcode App (.zip)") {
                     Task { await client.downloadBundle(kind: "astracradle-ipad-swift.zip", suggestedName: "AstraCradle-iPad-SwiftUI.zip") }
                 }
                 .buttonStyle(.bordered)

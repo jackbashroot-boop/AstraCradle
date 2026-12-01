@@ -94,6 +94,9 @@ def test_ipad_studio_web_app_downloads_and_ai_bridge(tmp_path: Path) -> None:
                 assert "AstraCradleCompanion/ContentView.swift" in names1
                 assert "AstraCradleCompanion/AstraBeamClient.swift" in names1
                 assert "AstraCradleCompanion/project.yml" in names1
+                assert "AstraCradleCompanion/AstraCradleCompanion.xcodeproj/project.pbxproj" in names1
+                assert "AstraCradleCompanion/AstraCradleCompanion.xcodeproj/xcshareddata/xcschemes/AstraCradleCompanion.xcscheme" in names1
+                assert "AstraCradleCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" in names1
 
         with urllib.request.urlopen(
             f"https://127.0.0.1:{port}/api/download/astracradle-source.zip?token={token}",

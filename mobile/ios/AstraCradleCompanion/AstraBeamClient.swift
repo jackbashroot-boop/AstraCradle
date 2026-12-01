@@ -41,6 +41,7 @@ final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
     @Published var host: String = UserDefaults.standard.string(forKey: "astra_host") ?? ""
     @Published var port: String = UserDefaults.standard.string(forKey: "astra_port") ?? "47992"
     @Published var token: String = UserDefaults.standard.string(forKey: "astra_token") ?? ""
+    @Published var savedHosts: [String] = UserDefaults.standard.stringArray(forKey: "astra_saved_hosts") ?? []
     @Published var summary: WatchSummary?
     @Published var lastMessage: String = ""
     @Published var aiReply: String = "Ask Stephen AI on your PC to inspect issues, optimize Sunshine/Moonlight, or suggest improvements."
@@ -49,6 +50,8 @@ final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
     @Published var pendingExportZip: ZipDownloadDocument?
     @Published var pendingExportName: String = "AstraCradle-source.zip"
     @Published var showExporter: Bool = false
+    @Published var cursorX: Double = 0.5
+    @Published var cursorY: Double = 0.5
 
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -79,8 +82,15 @@ final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
     }
 
     func saveHost() {
-        UserDefaults.standard.set(host, forKey: "astra_host")
-        UserDefaults.standard.set(port, forKey: "astra_port")
+        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(cleanHost, forKey: "astra_host")
+        UserDefaults.standard.set(port.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "astra_port")
+        if !cleanHost.isEmpty {
+            var updated = savedHosts.filter { $0 != cleanHost }
+            updated.insert(cleanHost, at: 0)
+            savedHosts = Array(updated.prefix(6))
+            UserDefaults.standard.set(savedHosts, forKey: "astra_saved_hosts")
+        }
     }
 
     func pair(pin: String) async {
@@ -109,6 +119,21 @@ final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
         } catch {
             lastMessage = "Connection failed: \(error.localizedDescription)"
         }
+    }
+
+    func disconnect() async {
+        stopScreenLoop()
+        if !token.isEmpty, let url = URL(string: "\(baseURL)/api/revoke") {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue(token, forHTTPHeaderField: "X-AstraBeam-Token")
+            _ = try? await session.data(for: req)
+        }
+        token = ""
+        summary = nil
+        currentFrame = nil
+        UserDefaults.standard.removeObject(forKey: "astra_token")
+        lastMessage = "Disconnected and revoked session token."
     }
 
     func refreshSummary() async {
@@ -167,6 +192,29 @@ final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
         }
     }
 
+    func pushClipboard(_ text: String) async {
+        guard !text.isEmpty, !token.isEmpty, let url = URL(string: "\(baseURL)/api/clipboard") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(token, forHTTPHeaderField: "X-AstraBeam-Token")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["text": text])
+        _ = try? await session.data(for: req)
+        lastMessage = "Pushed clipboard text to PC."
+    }
+
+    func pullClipboard() async -> String {
+        guard !token.isEmpty, let url = URL(string: "\(baseURL)/api/clipboard") else { return "" }
+        var req = URLRequest(url: url)
+        req.setValue(token, forHTTPHeaderField: "X-AstraBeam-Token")
+        if let (data, _) = try? await session.data(for: req),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let text = obj["text"] as? String {
+            return text
+        }
+        return ""
+    }
+
     func downloadBundle(kind: String, suggestedName: String) async {
         guard !token.isEmpty, let url = URL(string: "\(baseURL)/api/download/\(kind)") else { return }
         var req = URLRequest(url: url)
@@ -180,7 +228,7 @@ final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
             pendingExportName = suggestedName
             pendingExportZip = ZipDownloadDocument(data: data)
             showExporter = true
-            lastMessage = "Downloaded \(suggestedName) (\(data.count / 1024) KB) — save to iPad Files."
+            lastMessage = "Downloaded \(suggestedName) (\(data.count / 1024) KB) — save to Files."
         } catch {
             lastMessage = "Download failed: \(error.localizedDescription)"
         }
@@ -194,6 +242,16 @@ final class AstraBeamClient: NSObject, ObservableObject, URLSessionDelegate {
         req.setValue(token, forHTTPHeaderField: "X-AstraBeam-Token")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         _ = try? await session.data(for: req)
+    }
+
+    func moveCursor(dx: Double, dy: Double) async {
+        cursorX = max(0, min(1, cursorX + dx))
+        cursorY = max(0, min(1, cursorY + dy))
+        await sendInput(["kind": "move", "x": cursorX, "y": cursorY])
+    }
+
+    func clickCursor(button: String) async {
+        await sendInput(["kind": "click", "button": button, "x": cursorX, "y": cursorY])
     }
 
     func startScreenLoop() {
