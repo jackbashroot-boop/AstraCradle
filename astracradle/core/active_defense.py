@@ -217,41 +217,43 @@ class ActiveSelfDefenseEngine:
                 continue
 
     def _save_state(self, *, force: bool = False) -> None:
-        now = time.monotonic()
-        if not force and self.flood_shedding_active and (now - self._last_state_write_mono) < 0.5:
-            return
-        try:
-            self.cfg_mgr.ensure_directories()
-            payload = {
-                "lockdown_active": self.lockdown_active,
-                "swarm_posture": self.swarm_posture,
-                "strict_settings_mode": self.strict_settings_mode,
-                "flood_shedding_active": self.flood_shedding_active,
-                "dropped_flood_calls": self.dropped_flood_calls,
-                "active_replicas": self.active_replicas,
-                "replica_cap": self.replica_cap,
-                "quarantined_ips": self.quarantined_ips,
-                "active_sentinels": sorted({s.sentinel for s in self._swarm_signals}),
-                "last_incident_reason": self.last_incident_reason,
-                "recent_attack_count": len(self._recent_attacks),
-                "updated_at": utc_now_iso(),
-            }
-            raw_bytes = json.dumps(payload, indent=2).encode("utf-8")
-            tmp = self.state_path.with_suffix(".tmp")
-            tmp.write_bytes(raw_bytes)
-            tmp.replace(self.state_path)
-            tmp_bak = self.state_bak_path.with_suffix(".bak.tmp")
-            tmp_bak.write_bytes(raw_bytes)
-            tmp_bak.replace(self.state_bak_path)
-            if os.name == "posix":
-                for p in (self.state_path, self.state_bak_path):
-                    try:
-                        os.chmod(p, 0o600)
-                    except OSError:
-                        pass
-            self._last_state_write_mono = now
-        except Exception:
-            pass
+        with self._lock:
+            now = time.monotonic()
+            if not force and self.flood_shedding_active and (now - self._last_state_write_mono) < 0.5:
+                return
+            try:
+                self.cfg_mgr.ensure_directories()
+                payload = {
+                    "lockdown_active": self.lockdown_active,
+                    "swarm_posture": self.swarm_posture,
+                    "strict_settings_mode": self.strict_settings_mode,
+                    "flood_shedding_active": self.flood_shedding_active,
+                    "dropped_flood_calls": self.dropped_flood_calls,
+                    "active_replicas": self.active_replicas,
+                    "replica_cap": self.replica_cap,
+                    "quarantined_ips": self.quarantined_ips,
+                    "active_sentinels": sorted({s.sentinel for s in self._swarm_signals}),
+                    "last_incident_reason": self.last_incident_reason,
+                    "recent_attack_count": len(self._recent_attacks),
+                    "updated_at": utc_now_iso(),
+                }
+                raw_bytes = json.dumps(payload, indent=2).encode("utf-8")
+                tid = threading.get_ident()
+                tmp = self.state_path.with_name(f".{self.state_path.name}.{tid}.tmp")
+                tmp.write_bytes(raw_bytes)
+                tmp.replace(self.state_path)
+                tmp_bak = self.state_bak_path.with_name(f".{self.state_bak_path.name}.{tid}.tmp")
+                tmp_bak.write_bytes(raw_bytes)
+                tmp_bak.replace(self.state_bak_path)
+                if os.name == "posix":
+                    for p in (self.state_path, self.state_bak_path):
+                        try:
+                            os.chmod(p, 0o600)
+                        except OSError:
+                            pass
+                self._last_state_write_mono = now
+            except Exception:
+                pass
 
     def clear_lockdown(self, config: AppConfig | None = None) -> tuple[bool, str]:
         with self._lock:
@@ -331,9 +333,13 @@ class ActiveSelfDefenseEngine:
 
     def scale_swarm_replicas(self, config: AppConfig, reason: str = "escalation") -> dict[str, Any]:
         """Spawns bounded parallel verification replicas (capped <= replica_cap, never fork-bombing) to resist escalation."""
+        try:
+            q_val = int(getattr(config, "auto_defense_swarm_quorum", 2) or 2)
+        except (TypeError, ValueError, OverflowError):
+            q_val = 2
         target_replicas = min(
             self.replica_cap,
-            max(2, int(getattr(config, "auto_defense_swarm_quorum", 2) or 2) + 1),
+            max(2, min(4, q_val) + 1),
         )
         with self._lock:
             self.active_replicas = target_replicas
@@ -466,11 +472,11 @@ class ActiveSelfDefenseEngine:
             swarm_on = bool(getattr(config, "auto_defense_swarm_mode", True))
             try:
                 quorum = max(1, min(4, int(getattr(config, "auto_defense_swarm_quorum", 2) or 2)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 quorum = 2
             try:
                 thresh = max(2, int(getattr(config, "auto_defense_tripwire_threshold", 5) or 5))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 thresh = 5
 
             should_lock = bool(getattr(config, "auto_defense_lockdown_on_attack", True)) and (

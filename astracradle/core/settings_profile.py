@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import threading
 from typing import Any
 
 from .. import __version__
@@ -108,12 +109,13 @@ class UserSettingsProfileManager:
         }
         payload = json.dumps(envelope, indent=2).encode("utf-8")
 
-        tmp = self.profile_path.with_suffix(".json.tmp")
+        tid = threading.get_ident()
+        tmp = self.profile_path.with_name(f".{self.profile_path.name}.{tid}.tmp")
         tmp.write_bytes(payload)
         os.replace(tmp, self.profile_path)
         self._chmod_private(self.profile_path)
 
-        tmp_bak = self.profile_bak_path.with_suffix(".bak.tmp")
+        tmp_bak = self.profile_bak_path.with_name(f".{self.profile_bak_path.name}.{tid}.tmp")
         tmp_bak.write_bytes(payload)
         os.replace(tmp_bak, self.profile_bak_path)
         self._chmod_private(self.profile_bak_path)
@@ -126,7 +128,7 @@ class UserSettingsProfileManager:
                 "expected_sha256": digest,
                 "source": str(source or "github_update"),
             }
-            m_tmp = self.reload_marker_path.with_suffix(".json.tmp")
+            m_tmp = self.reload_marker_path.with_name(f".{self.reload_marker_path.name}.{tid}.tmp")
             m_tmp.write_text(json.dumps(marker, indent=2), encoding="utf-8")
             os.replace(m_tmp, self.reload_marker_path)
             self._chmod_private(self.reload_marker_path)
@@ -311,6 +313,13 @@ class UserSettingsProfileManager:
                     raw_settings[path_list_key] = cleaned_items
                     repairs.append(f"Sanitized '{path_list_key}'")
 
+        if "astrashield_upstream_dns" in raw_settings:
+            dns_tok = str(raw_settings["astrashield_upstream_dns"] or "").strip()
+            if not dns_tok or not _HOST_TOKEN_RE.match(dns_tok) or _SHELL_INJECT_RE.search(dns_tok):
+                warnings.append(f"Unsafe astrashield_upstream_dns '{dns_tok[:48]}'; restored default")
+                raw_settings["astrashield_upstream_dns"] = defaults.astrashield_upstream_dns
+                repairs.append("Sanitized 'astrashield_upstream_dns'")
+
         if "hermes_permission_level" in raw_settings:
             perm = str(raw_settings["hermes_permission_level"] or "")
             if perm not in _VALID_HERMES_PERMS:
@@ -341,7 +350,13 @@ class UserSettingsProfileManager:
         }
         for k, (lo, hi) in int_bounds.items():
             if k in raw_settings and isinstance(raw_settings[k], (int, float)) and not isinstance(raw_settings[k], bool):
-                iv = int(raw_settings[k])
+                try:
+                    iv = int(raw_settings[k])
+                except (ValueError, OverflowError):
+                    warnings.append(f"Non-finite '{k}'; reset to default")
+                    raw_settings[k] = getattr(defaults, k)
+                    repairs.append(f"Reset '{k}'")
+                    continue
                 if iv < lo or iv > hi:
                     warnings.append(f"Out-of-range '{k}={iv}' clamped to [{lo}, {hi}]")
                     repairs.append(f"Clamped '{k}'")

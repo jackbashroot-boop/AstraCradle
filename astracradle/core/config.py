@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 from .models import AutomationRule, utc_now_iso
@@ -719,6 +720,7 @@ class ConfigManager:
         self.heartbeat_path = self.state_dir / "heartbeat.json"
         self.scripts_path = self.state_dir / "scripts.json"
         self.crash_history_path = self.state_dir / "crash_history.json"
+        self._io_lock = threading.RLock()
 
         self._dirs_ensured = False
         self.ensure_directories()
@@ -756,11 +758,13 @@ class ConfigManager:
         return {}
 
     def _write_checksum(self, key: str, digest: str) -> None:
-        checksums = self._read_checksums()
-        checksums[key] = digest
-        tmp = self.checksum_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(checksums, indent=2), encoding="utf-8")
-        os.replace(tmp, self.checksum_path)
+        with self._io_lock:
+            checksums = self._read_checksums()
+            checksums[key] = digest
+            tid = threading.get_ident()
+            tmp = self.checksum_path.with_name(f".{self.checksum_path.name}.{tid}.tmp")
+            tmp.write_text(json.dumps(checksums, indent=2), encoding="utf-8")
+            os.replace(tmp, self.checksum_path)
 
     def _sanitize_config(self, raw: dict[str, Any]) -> AppConfig:
         defaults = AppConfig()
@@ -985,49 +989,52 @@ class ConfigManager:
         return AppConfig(**filtered)
 
     def load(self) -> AppConfig:
-        self.ensure_directories()
-        if not self.config_path.exists():
-            cfg = AppConfig()
-            self.save(cfg)
-            return cfg
-        try:
-            raw_bytes = self.config_path.read_bytes()
-            data = json.loads(raw_bytes.decode("utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError("Config root is not a JSON object")
-            return self._sanitize_config(data)
-        except Exception:
-            if self.config_bak_path.exists():
-                try:
-                    data = json.loads(self.config_bak_path.read_text(encoding="utf-8"))
-                    if isinstance(data, dict):
-                        cfg = self._sanitize_config(data)
-                        self.save(cfg)
-                        return cfg
-                except Exception:
-                    pass
-            cfg = AppConfig()
-            self.save(cfg)
-            return cfg
+        with self._io_lock:
+            self.ensure_directories()
+            if not self.config_path.exists():
+                cfg = AppConfig()
+                self.save(cfg)
+                return cfg
+            try:
+                raw_bytes = self.config_path.read_bytes()
+                data = json.loads(raw_bytes.decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("Config root is not a JSON object")
+                return self._sanitize_config(data)
+            except Exception:
+                if self.config_bak_path.exists():
+                    try:
+                        data = json.loads(self.config_bak_path.read_text(encoding="utf-8"))
+                        if isinstance(data, dict):
+                            cfg = self._sanitize_config(data)
+                            self.save(cfg)
+                            return cfg
+                    except Exception:
+                        pass
+                cfg = AppConfig()
+                self.save(cfg)
+                return cfg
 
     def save(self, cfg: AppConfig, *, sync_profile: bool = True) -> None:
-        self.ensure_directories()
-        cfg.last_updated = utc_now_iso()
-        payload = json.dumps(asdict(cfg), indent=2).encode("utf-8")
-        tmp = self.config_path.with_suffix(".tmp")
-        tmp.write_bytes(payload)
-        os.replace(tmp, self.config_path)
-        tmp_bak = self.config_bak_path.with_suffix(".tmp")
-        tmp_bak.write_bytes(payload)
-        os.replace(tmp_bak, self.config_bak_path)
-        self._write_checksum("config.json", self.sha256_bytes(payload))
-        if sync_profile and not getattr(self, "_skip_profile_sync", False):
-            try:
-                from .settings_profile import UserSettingsProfileManager
+        with self._io_lock:
+            self.ensure_directories()
+            cfg.last_updated = utc_now_iso()
+            payload = json.dumps(asdict(cfg), indent=2).encode("utf-8")
+            tid = threading.get_ident()
+            tmp = self.config_path.with_name(f".{self.config_path.name}.{tid}.tmp")
+            tmp.write_bytes(payload)
+            os.replace(tmp, self.config_path)
+            tmp_bak = self.config_bak_path.with_name(f".{self.config_bak_path.name}.{tid}.tmp")
+            tmp_bak.write_bytes(payload)
+            os.replace(tmp_bak, self.config_bak_path)
+            self._write_checksum("config.json", self.sha256_bytes(payload))
+            if sync_profile and not getattr(self, "_skip_profile_sync", False):
+                try:
+                    from .settings_profile import UserSettingsProfileManager
 
-                self._skip_profile_sync = True
-                UserSettingsProfileManager(self).save_profile(cfg, source="config_save")
-            except Exception:
-                pass
-            finally:
-                self._skip_profile_sync = False
+                    self._skip_profile_sync = True
+                    UserSettingsProfileManager(self).save_profile(cfg, source="config_save")
+                except Exception:
+                    pass
+                finally:
+                    self._skip_profile_sync = False
