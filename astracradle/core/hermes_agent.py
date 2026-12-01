@@ -189,6 +189,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         self.catalog_scanner = catalog_scanner
         self._active_defense = None
         self._micro_agents = None
+        self._scryvane_bridge = None
         self.adblock_shield = adblock_shield
         self.lan_tv_shield = lan_tv_shield
         self._fast_pull_started = False
@@ -247,6 +248,13 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
 
             self._micro_agents = MicroAgentOrchestrator(self.cfg_mgr, self.journal)
         return self._micro_agents
+
+    def get_scryvane_bridge(self):
+        if self._scryvane_bridge is None:
+            from .scryvane_bridge import ScryvaneCommandCenterBridge
+
+            self._scryvane_bridge = ScryvaneCommandCenterBridge(self.cfg_mgr, self.journal)
+        return self._scryvane_bridge
 
     # ------------------------------------------------------------------
     # Workspace, .env & Markdown Memory Initialization

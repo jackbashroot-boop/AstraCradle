@@ -471,6 +471,10 @@ class AppConfig:
     auto_defense_tripwire_threshold: int = 5
     auto_defense_swarm_mode: bool = True
     auto_defense_swarm_quorum: int = 2
+    scryvane_enabled: bool = True
+    scryvane_endpoint_url: str = ""
+    scryvane_api_token: str = ""
+    scryvane_auto_push_on_alert: bool = True
     wifi_mesh_uplink: str = ""
     wifi_mesh_ssid: str = "AstraMesh-Array"
     wifi_mesh_band: str = "5 GHz"
@@ -959,6 +963,8 @@ class ConfigManager:
             "auto_self_defense_enabled",
             "auto_defense_lockdown_on_attack",
             "auto_defense_swarm_mode",
+            "scryvane_enabled",
+            "scryvane_auto_push_on_alert",
         ):
             if bool_k in filtered and not isinstance(filtered[bool_k], bool):
                 filtered[bool_k] = getattr(defaults, bool_k)
@@ -977,6 +983,8 @@ class ConfigManager:
             "update_repo_url",
             "update_manifest_url",
             "astrashield_upstream_dns",
+            "scryvane_endpoint_url",
+            "scryvane_api_token",
             "active_preset_id",
             "telemetry_resolution",
             "last_updated",

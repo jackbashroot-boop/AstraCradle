@@ -725,6 +725,17 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                     self._ui_queue.put(lambda m=msg: self.show_toast(m, important=True))
             except Exception:
                 pass
+            try:
+                from ..core.scryvane_bridge import ScryvaneCommandCenterBridge
+
+                scry = (
+                    self.hermes_mgr.get_scryvane_bridge()
+                    if getattr(self, "hermes_mgr", None) is not None
+                    else ScryvaneCommandCenterBridge(self.cfg_mgr, self.journal, adapter=self._active_adapter())
+                )
+                scry.consume_trigger_if_pending(self.config_obj)
+            except Exception:
+                pass
 
         threading.Thread(target=_worker, name="AstraBootIntegrity", daemon=True).start()
 
@@ -5414,6 +5425,28 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             if st.get("lockdown_active") and getattr(self, "_astrabeam_server", None) is not None:
                 self._astrabeam_server.rotate_credentials_on_attack()
 
+        def _scryvane_feed() -> dict[str, Any] | None:
+            if getattr(self, "hermes_mgr", None) is not None:
+                return self.hermes_mgr.get_scryvane_bridge().get_latest_feed()
+            from ..core.scryvane_bridge import ScryvaneCommandCenterBridge
+
+            return ScryvaneCommandCenterBridge(self.cfg_mgr, self.journal, adapter=self._active_adapter()).get_latest_feed()
+
+        def _scryvane_trigger(auto_fix: bool, include_net: bool) -> dict[str, Any]:
+            if getattr(self, "hermes_mgr", None) is not None:
+                bridge = self.hermes_mgr.get_scryvane_bridge()
+            else:
+                from ..core.scryvane_bridge import ScryvaneCommandCenterBridge
+
+                bridge = ScryvaneCommandCenterBridge(self.cfg_mgr, self.journal, adapter=self._active_adapter())
+            return bridge.run_full_diagnostic(
+                self.config_obj,
+                trigger_source="scryvane",
+                auto_fix=auto_fix,
+                include_network=include_net,
+                push_remote=True,
+            ).to_dict()
+
         srv = AstraBeamServer(
             self.journal,
             host=bind_ip,
@@ -5430,6 +5463,8 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             watch_action_handler=self._watch_action_dispatch,
             ai_ask_handler=self._astrabeam_ai_ask,
             swarm_signal_handler=_on_astrabeam_swarm_signal,
+            scryvane_feed_provider=_scryvane_feed,
+            scryvane_diag_trigger_handler=_scryvane_trigger,
         )
         ok, msg = srv.start()
         if ok:

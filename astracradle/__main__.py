@@ -192,6 +192,33 @@ def run_cli(args: argparse.Namespace) -> int:
             print(f"  [AI-WARN] {warn}")
         return 0 if rep.ok else 1
 
+    if args.full_diagnostic or args.scryvane_feed or args.scryvane_push:
+        import json as _sjson
+        from .core.scryvane_bridge import ScryvaneCommandCenterBridge
+
+        bridge = ScryvaneCommandCenterBridge(cfg_mgr, journal, adapter=adapter)
+        rep = bridge.run_full_diagnostic(
+            cfg,
+            trigger_source="scryvane" if (args.scryvane_feed or args.scryvane_push) else "cli",
+            auto_fix=bool(args.full_diagnostic and getattr(args, "apply", False)),
+            include_network=True,
+            push_remote=bool(args.scryvane_push or args.full_diagnostic),
+        )
+        if args.scryvane_feed:
+            print(_sjson.dumps(rep.to_dict(), indent=2))
+            return 0
+        print(rep.summary)
+        print(f"  Scryvane feed: {bridge.feed_path}")
+        for w in rep.warnings[:8]:
+            print(f"  [WARN] {w}")
+        for f in rep.actions_taken[:8]:
+            print(f"  [AUTO-FIX] {f}")
+        if args.scryvane_push and str(getattr(cfg, "scryvane_endpoint_url", "") or "").strip():
+            ok_p, msg_p = bridge.push_to_scryvane(rep.to_dict(), cfg)
+            print(f"  [SCRYVANE-PUSH] {msg_p}")
+            return 0 if ok_p else 1
+        return 0
+
     if args.deps_status:
         from .core.dependency_library import DependencyLibraryManager
 
@@ -1221,6 +1248,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stream-optimize", action="store_true", help="Audit Direct & Astra-Assisted Sunshine/Moonlight paths, Tailscale DERP relays, MTU & UDP buffers.")
     parser.add_argument("--self-defense", action="store_true", help="Run Active Self-Defense & Host Protection sweep (config/permissions/UPnP/hosts/BadUSB).")
     parser.add_argument("--micro-agents", action="store_true", help="Run 5 parallel Micro-Agents to scan AstraCradle + host PC, auto-fix safe issues & warn AI.")
+    parser.add_argument("--full-diagnostic", action="store_true", help="Run complete PC + Astra diagnostic check and update the Scryvane Command Center feed.")
+    parser.add_argument("--scryvane-feed", action="store_true", help="Run full diagnostic and print the versioned Scryvane JSON command-center payload.")
+    parser.add_argument("--scryvane-push", action="store_true", help="Run full diagnostic and push payload to configured Scryvane endpoint.")
     parser.add_argument("--scan-rf-waves", action="store_true", help="Scan live RX/TX bandwidth & 2.4/5/6 GHz + Bluetooth radio waves.")
     parser.add_argument("--scan-catalog", action="store_true", help="Scan all mounted drives & programs into SQLite catalog and check Known-Issues DB.")
     parser.add_argument("--passive-check", action="store_true", help="Run low-CPU passive incremental file check & detect newly installed programs.")
@@ -1372,6 +1402,9 @@ def main(argv: list[str] | None = None) -> int:
         or args.stream_optimize
         or args.self_defense
         or args.micro_agents
+        or args.full_diagnostic
+        or args.scryvane_feed
+        or args.scryvane_push
         or args.failover_tick
         or args.failover_watch
         or args.deps_status

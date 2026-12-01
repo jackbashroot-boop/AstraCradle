@@ -1382,6 +1382,8 @@ class AstraBeamServer:
         watch_action_handler: Callable[[str, str], tuple[bool, str]] | None = None,
         ai_ask_handler: Callable[[str], tuple[bool, str]] | None = None,
         swarm_signal_handler: Callable[[str, str], None] | None = None,
+        scryvane_feed_provider: Callable[[], dict[str, Any] | None] | None = None,
+        scryvane_diag_trigger_handler: Callable[[bool, bool], dict[str, Any]] | None = None,
     ) -> None:
         self.journal = journal
         self.bind_host = host
@@ -1400,6 +1402,8 @@ class AstraBeamServer:
         self.watch_action_handler = watch_action_handler
         self.ai_ask_handler = ai_ask_handler
         self.swarm_signal_handler = swarm_signal_handler
+        self.scryvane_feed_provider = scryvane_feed_provider
+        self.scryvane_diag_trigger_handler = scryvane_diag_trigger_handler
 
         self._secret = secrets.token_bytes(32)
         self._tokens: dict[str, tuple[str, float]] = {}  # token -> (client_ip, expires_at)
@@ -2038,6 +2042,16 @@ class AstraBeamServer:
                         },
                     )
                     return
+                if parsed.path == "/api/scryvane/feed":
+                    if not server_ref.verify_token(self._authed_token(qs), cip):
+                        self._send_json(401, {"ok": False, "error": "Unauthorized"})
+                        return
+                    feed = server_ref.scryvane_feed_provider() if server_ref.scryvane_feed_provider else None
+                    if feed is None:
+                        self._send_json(200, {"ok": True, "ready": False, "message": "No diagnostic feed generated yet; POST /api/scryvane/diagnostics to trigger."})
+                    else:
+                        self._send_json(200, {"ok": True, "ready": True, **feed})
+                    return
                 if parsed.path == "/cockpit":
                     if not server_ref.verify_token(self._authed_token(qs), cip):
                         self._send_json(401, {"ok": False, "error": "Unauthorized"})
@@ -2244,6 +2258,15 @@ class AstraBeamServer:
                         self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
                     else:
                         self._send_json(200, {"ok": True, "message": f"Watch action '{act}' acknowledged."})
+                    return
+                if self.path == "/api/scryvane/diagnostics":
+                    auto_fix = bool(data.get("auto_fix", False))
+                    include_net = bool(data.get("include_network", True))
+                    if server_ref.scryvane_diag_trigger_handler:
+                        res = server_ref.scryvane_diag_trigger_handler(auto_fix, include_net)
+                        self._send_json(200, {"ok": True, **res})
+                    else:
+                        self._send_json(503, {"ok": False, "error": "Scryvane diagnostic bridge not attached to server."})
                     return
                 self._send_json(404, {"ok": False, "error": "Not found"})
 

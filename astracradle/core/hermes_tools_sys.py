@@ -62,6 +62,29 @@ def handle_system_tool(
             ],
         }
 
+    if name == "astra_full_diagnostic":
+        act = str(args.get("action") or "run").strip().lower()
+        auto_fix = bool(args.get("auto_fix", False)) and perm != "read_only"
+        include_net = bool(args.get("include_network", True))
+        bridge = mgr.get_scryvane_bridge()
+        if act == "latest":
+            latest = bridge.get_latest_feed()
+            if latest is not None:
+                return {"ok": True, **latest}
+        rep = bridge.run_full_diagnostic(
+            config,
+            trigger_source="local_ai_agent",
+            auto_fix=auto_fix,
+            include_network=include_net,
+            push_remote=(act in ("run", "push_scryvane")),
+        )
+        res = rep.to_dict()
+        res["ok"] = True
+        res["scryvane_feed_path"] = str(bridge.feed_path)
+        if bool(args.get("auto_fix", False)) and perm == "read_only":
+            res["read_only_note"] = "Read-Only mode active: ran non-mutating diagnostic; user approval needed for fixes."
+        return res
+
     if name == "astra_fix_safe":
         dry = bool(args.get("dry_run", True))
         if perm == "read_only" and not dry:

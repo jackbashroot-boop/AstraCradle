@@ -29,6 +29,22 @@ def _cached_base_tool_schemas() -> tuple[dict[str, Any], ...]:
         {
             "type": "function",
             "function": {
+                "name": "astra_full_diagnostic",
+                "description": "Run the complete multi-subsystem PC + Astra diagnostic check (telemetry, 8-subsystem OS scan, 5 parallel micro-agents, security swarm, storage, network) and update/push the Scryvane Command Center feed.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["run", "latest", "push_scryvane"]},
+                        "auto_fix": {"type": "boolean", "description": "Apply safe auto-fixes during diagnostic sweep"},
+                        "include_network": {"type": "boolean", "description": "Include Tailscale & network interface discovery"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "astra_fix_safe",
                 "description": "Run AstraCradle safe beginner cache/temp cleanup (supports dry_run=true preview).",
                 "parameters": {
