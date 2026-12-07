@@ -7,11 +7,13 @@ import re
 import threading
 import time
 import tkinter as tk
+from tkinter import messagebox
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 import customtkinter as ctk
 
+from ...core.library_reporting import research_status
 from ...core.hermes_agent import (
     CUSTOM_API_PROVIDERS,
     FREE_CLOUD_PROVIDERS,
@@ -25,6 +27,22 @@ from ...core.hermes_agent import (
 
 if TYPE_CHECKING:
     from ..app import AstraCradleApp
+
+
+def confirm_model_download(parent: Any, model: str, ask: Callable[..., Any] | None = None) -> bool:
+    """Fail closed unless the operator explicitly approves the named download."""
+    try:
+        decision = (ask or messagebox.askyesno)(
+            "Allow model download?",
+            f"Astra Agent may download {model or 'the automatically recommended model'} through Ollama if it is not already installed. "
+            "This uses the Internet and can require many gigabytes of disk space. "
+            "Ollama must already be installed. GPU compatibility and available memory are not guaranteed.\n\n"
+            "Allow this model setup and possible download?",
+            parent=parent, default="no",
+        )
+        return decision is True
+    except Exception:
+        return False
 
 
 _QUICK_ACTION_CHIPS: tuple[tuple[str, str], ...] = (
@@ -673,7 +691,7 @@ def _build_quick_chips(
 def _build_provider_options() -> tuple[list[str], dict[str, tuple[str, str]]]:
     labels: list[str] = []
     mapping: dict[str, tuple[str, str]] = {}
-    lbl_local = "100% Local-Only AI (Offline · Auto-Matched GPU Model via Ollama)"
+    lbl_local = "Local-only inference (Ollama; model download requires Internet)"
     labels.append(lbl_local)
     mapping[lbl_local] = ("local_gpu", "ollama")
     for k, spec in FREE_CLOUD_PROVIDERS.items():
@@ -768,7 +786,7 @@ def open_quick_assistant_modal(app: AstraCradleApp) -> None:
         id_row,
         text=(
             f"Model: {spec['model']} ({spec['provider']}) · "
-            f"GPU: {gpu_plan['target_gpu_pct']}% · Reserve: {gpu_plan['vram_reserve_mb']} MB"
+            f"GPU offload hint; actual placement not verified"
         ),
         font=f["caption"],
         text_color=p.text_secondary,
@@ -1593,16 +1611,16 @@ def _build_chat_workspace(
                     if getattr(app, "current_nav", "hermes") == "hermes":
                         render_hermes_page(app)
                     else:
-                        app.show_toast("Stephen AI finished replying — open Stephen AI to view.", important=True)
+                        app.show_toast("Astra Agent finished replying — open Astra Agent to view.", important=True)
                     if res.skill_created:
-                        app.show_toast("Stephen AI auto-learned a new reusable SKILL.md!", important=False)
+                        app.show_toast("Astra Agent auto-learned a new reusable SKILL.md!", important=False)
                 else:
                     app._hermes_live_error = res.error
                     app._hermes_live_error_session = session_id
                     reloader = getattr(app, "_hermes_chat_reloader", None)
                     if callable(reloader) and getattr(app, "_hermes_chat_session_id", "") == session_id:
                         reloader(err=res.error, use_cache=False)
-                    app.show_toast(f"Stephen AI error: {res.error}", important=True)
+                    app.show_toast(f"Astra Agent error: {res.error}", important=True)
 
             app.after(0, _ui)
 
@@ -1655,7 +1673,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
 
         threading.Thread(target=_bg_probe, daemon=True).start()
 
-    # Full-Screen Chat Focus Mode — fills the entire Stephen AI canvas
+    # Full-Screen Chat Focus Mode — fills the entire Astra Agent canvas
     if bool(getattr(app, "_hermes_fullscreen_chat", False)):
         fs_bar = ctk.CTkFrame(parent, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12)
         fs_bar.pack(fill="x", padx=4, pady=(2, 8))
@@ -1664,8 +1682,8 @@ def render_hermes_page(app: AstraCradleApp) -> None:
         ctk.CTkLabel(
             fs_bar,
             text=(
-                f"Stephen AI · Full-Screen Action Chat   |   Model: {spec_fs['model']}   ·   "
-                f"GPU: {gpu_fs['target_gpu_pct']}% (Reserve {gpu_fs['vram_reserve_mb']} MB VRAM)"
+                f"{spec_fs['model'] or 'Astra Deterministic'} Agent · Full-Screen Action Chat   |   Model: {spec_fs['model'] or 'Deterministic (0 MB VRAM)'}   ·   "
+                f"GPU offload hint · actual placement not verified"
             ),
             font=f["small_bold"],
             text_color=p.accent_cyan,
@@ -1685,7 +1703,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
         _build_chat_workspace(fs_card, app, is_fullscreen=True)
         return
 
-    # ── Top Banner: Stephen AI Status & Hardware Match ─────────────────────
+    # ── Top Banner: Astra Agent Status & Hardware Match ─────────────────────
     hdr = ctk.CTkFrame(parent, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=12)
     hdr.pack(fill="x", padx=4, pady=(2, 10))
 
@@ -1693,7 +1711,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
     top_row.pack(fill="x", padx=14, pady=(12, 6))
     ctk.CTkLabel(
         top_row,
-        text="Stephen AI Agent · Autonomous Assistant, Skills, Memory & Cron",
+        text=f"Astra Agent ({cfg.hermes_model or 'Deterministic Engine · 0 MB VRAM'}) · Skills, Memory & Cron",
         font=f["section"],
         text_color=p.accent_cyan,
     ).pack(side="left")
@@ -1971,12 +1989,15 @@ def render_hermes_page(app: AstraCradleApp) -> None:
     ctk.CTkOptionMenu(gpu_row, values=gpu_labels, variable=gpu_var, width=480).pack(side="left", padx=(4, 0))
 
     gpu_plan = hm.compute_gpu_throttle_plan(cfg)
+    placement_text = (
+        "Private CPU-safe mode is enabled: native Ollama chat requests ask for zero GPU layers, 2048 context, and thinking off. Other clients are unaffected."
+        if getattr(cfg, "hermes_preview_cpu_only", False) is True and getattr(cfg, "hermes_provider", "") == "ollama"
+        else (f"GPU Throttle State: {gpu_plan['reason']}  "
+              f"(Learned games: {gpu_plan['learned_games_count']} · requested reserve: {gpu_plan['vram_reserve_mb']} MB, not enforced)")
+    )
     ctk.CTkLabel(
         setup_card,
-        text=(
-            f"GPU Throttle State: {gpu_plan['reason']}  "
-            f"(Learned games: {gpu_plan['learned_games_count']} · VRAM reserve: {gpu_plan['vram_reserve_mb']} MB)"
-        ),
+        text=placement_text,
         font=f["caption"],
         text_color=p.accent_cyan,
         wraplength=app._content_wrap(80),
@@ -2014,6 +2035,14 @@ def render_hermes_page(app: AstraCradleApp) -> None:
         app.cfg_mgr.save(cfg)
 
     def _run_auto_setup(pull_model: bool = True) -> None:
+        # Downloading a model requires an explicit, informed click; inference
+        # can be local even though the model download itself needs the Internet.
+        is_local = bool(local_only_var.get()) or prov_map.get(prov_var.get(), ("", ""))[0] == "local_gpu"
+        if is_local and pull_model:
+            model = model_ent.get().strip() or "the automatically recommended model"
+            if not confirm_model_download(app, model):
+                prog_lbl.configure(text="Model download cancelled; no setup was started.", text_color=p.accent_brass)
+                return
         _apply_form_to_config()
         api_key = key_ent.get().strip()
         prog_lbl.configure(text="Starting automated Hermes OS AI setup...", text_color=p.accent_cyan)
@@ -2032,7 +2061,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
             ok, summary, st = hm.install_and_setup_hermes(
                 cfg,
                 api_key=api_key,
-                install_upstream_pkg=True,
+                install_upstream_pkg=False,
                 pull_local_model=pull_model,
                 progress_cb=_on_prog,
             )
@@ -2041,7 +2070,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
             def _done() -> None:
                 prog_bar.set(1.0 if ok else 0.7)
                 prog_lbl.configure(text=summary, text_color=(p.accent_jade if ok else p.accent_brass))
-                app.show_toast("Stephen AI setup complete!" if ok else "Stephen AI setup finished with notes.")
+                app.show_toast("Astra Agent setup complete!" if ok else "Astra Agent setup finished with notes.")
                 render_hermes_page(app)
 
             app.after(0, _done)
@@ -2050,7 +2079,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
 
     ctk.CTkButton(
         btn_row,
-        text="Auto-Install & Set Up Stephen AI Now",
+        text="Auto-Install & Set Up Astra Agent Now",
         height=32,
         fg_color=p.accent_jade,
         text_color="#071510",
@@ -2066,7 +2095,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
 
     ctk.CTkButton(
         btn_row,
-        text="1-Click Local-Only GPU Setup (Offline)",
+        text="Local model setup (download may use Internet)",
         height=32,
         fg_color=p.accent_cyan,
         text_color="#071216",
@@ -2081,7 +2110,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
             hm.save_env_vars({spec["env_var"]: key_ent.get().strip()})
         hm.ensure_hermes_home(cfg)
         app._hermes_status_cache = hm.get_status(cfg)
-        app.show_toast("Saved Stephen AI configuration & credentials.")
+        app.show_toast("Saved Astra Agent configuration & credentials.")
         render_hermes_page(app)
 
     ctk.CTkButton(
@@ -2160,8 +2189,8 @@ def render_hermes_page(app: AstraCradleApp) -> None:
         lib_hdr,
         text=(
             f"Knowledge Library ({lib_st['skills_count']} skills · {lib_st['total_items']} items · {lib_st['topics_count']} topics)\n"
-            f"Storage: {lib_st['total_mb']} MB used / {lib_st['max_gb']} GB cap  ·  "
-            f"Remaining: {lib_st['remaining_gb']} GB ({lib_st['remaining_mb']} MB) left ({lib_st['usage_pct']}% used)"
+            f"Indexed documents: {lib_st['total_mb']} MB; actual disk usage may be higher. "
+            "Cleanup unavailable; storage target is not enforced."
         ),
         font=f["small_bold"],
         text_color=p.accent_cyan,
@@ -2172,23 +2201,44 @@ def render_hermes_page(app: AstraCradleApp) -> None:
         app.show_toast("Harvesting full documentation for all subscribed topics...", important=False)
 
         def _pw() -> None:
-            r = hm.prefetch_library_topics(cfg)
-            app.after(
-                0,
-                lambda: (
-                    app.show_toast(
-                        f"Harvested {r.get('stored', 0)} chunk(s) across {r.get('pages_fetched', 0)} doc page(s).",
-                        important=False,
-                    ),
-                    render_hermes_page(app),
-                ),
-            )
+            try:
+                result = hm.prefetch_library_topics(cfg)
+            except Exception:
+                result = None
+            message, important = research_status(result)
+            app.after(0, lambda: (app.show_toast(message, important=important), render_hermes_page(app)))
 
         threading.Thread(target=_pw, daemon=True).start()
 
     def _lib_prune_now() -> None:
         r = hm.prune_library(cfg, aggressive=True)
-        app.show_toast(f"Pruned {r.get('removed', 0)} stale/incorrect library item(s).", important=False)
+        app.show_toast(f"Pruned {r.get('removed', 0)} item(s)." if r.get('ok') else "Library cleanup is unavailable.", important=not r.get('ok'))
+        render_hermes_page(app)
+
+    def _lib_research_topic(tid: str, name: str) -> None:
+        app.show_toast(f"Harvesting docs for '{name}'...", important=False)
+        def _worker() -> None:
+            try:
+                result = hm.harvest_library_topic(tid, cfg)
+            except Exception:
+                result = None
+            message, important = research_status(result, single_topic=True)
+            app.after(0, lambda: (app.show_toast(message, important=important), render_hermes_page(app)))
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _lib_remove_topic(tid: str) -> None:
+        r = hm.remove_library_topic(tid, remove_items=True)
+        app.show_toast("Topic removed." if r.get('ok') else "Library cleanup is unavailable.", important=not r.get('ok'))
+        render_hermes_page(app)
+
+    def _lib_delete_item(iid: str) -> None:
+        r = hm.delete_library_item(iid)
+        app.show_toast("Item removed." if r.get('ok') else "Library cleanup is unavailable.", important=not r.get('ok'))
+        render_hermes_page(app)
+
+    def _lib_flag_item(iid: str) -> None:
+        r = hm.mark_library_item_incorrect(iid, "Flagged by user")
+        app.show_toast("Item flagged; file cleanup is unavailable." if r.get('ok') else str(r.get('error') or "Could not flag item."), important=not r.get('ok'))
         render_hermes_page(app)
 
     ctk.CTkButton(lib_hdr, text="Prune Stale/Wrong", width=130, height=26, fg_color=p.bg_elevated, font=f["caption"], command=_lib_prune_now).pack(side="right", padx=(4, 0))
@@ -2280,7 +2330,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
                 height=22,
                 fg_color=p.accent_coral,
                 font=f["caption"],
-                command=lambda tid=tid_now: (hm.remove_library_topic(tid, remove_items=True), render_hermes_page(app)),
+                command=lambda tid=tid_now: _lib_remove_topic(tid),
             ).pack(side="right", padx=(3, 6), pady=4)
             tp_name = str(tp.get("topic") or "")
             ctk.CTkButton(
@@ -2291,16 +2341,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
                 fg_color=p.accent_cyan,
                 text_color="#071217",
                 font=f["caption"],
-                command=lambda tid=tid_now, tname=tp_name: (
-                    app.show_toast(f"Harvesting docs for '{tname}'...", important=False),
-                    threading.Thread(
-                        target=lambda: (
-                            hm.harvest_library_topic(tid, cfg),
-                            app.after(0, lambda: render_hermes_page(app)),
-                        ),
-                        daemon=True,
-                    ).start(),
-                ),
+                command=lambda tid=tid_now, tname=tp_name: _lib_research_topic(tid, tname),
             ).pack(side="right", padx=3, pady=4)
 
     # Stored Knowledge Library Explorer (search & remove individual items)
@@ -2338,7 +2379,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
             height=20,
             fg_color=p.accent_coral,
             font=f["caption"],
-            command=lambda iid=lid: (hm.delete_library_item(iid), render_hermes_page(app)),
+            command=lambda iid=lid: _lib_delete_item(iid),
         ).pack(side="right", padx=(3, 6), pady=3)
         ctk.CTkButton(
             lrow,
@@ -2347,7 +2388,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
             height=20,
             fg_color=p.bg_elevated,
             font=f["caption"],
-            command=lambda iid=lid: (hm.mark_library_item_incorrect(iid, "Flagged by user"), hm.prune_library(cfg, aggressive=True), render_hermes_page(app)),
+            command=lambda iid=lid: _lib_flag_item(iid),
         ).pack(side="right", padx=3, pady=3)
 
     skills_box = ctk.CTkTextbox(t_mem, height=110, font=f["small"], fg_color=p.bg_elevated)
@@ -2651,9 +2692,9 @@ def render_hermes_page(app: AstraCradleApp) -> None:
         perm_var.set(safe_perm_var.get())
         app.cfg_mgr.save(cfg)
         hm.write_config_yaml(cfg)
-        app.show_toast("Updated Stephen AI permission level & safety settings.")
+        app.show_toast("Updated Astra Agent permission level & safety settings.")
 
-    ctk.CTkLabel(t_safe, text="How Much System Control Should Stephen AI Have?", font=f["body_bold"], text_color=p.accent_cyan).pack(anchor="w", padx=10, pady=(10, 4))
+    ctk.CTkLabel(t_safe, text="How Much System Control Should Astra Agent Have?", font=f["body_bold"], text_color=p.accent_cyan).pack(anchor="w", padx=10, pady=(10, 4))
     ctk.CTkOptionMenu(t_safe, values=perm_labels, variable=safe_perm_var, width=520, command=_save_safety).pack(anchor="w", padx=10, pady=(0, 4))
     perm_desc_lbl.pack(anchor="w", padx=12, pady=(0, 8))
 
@@ -2661,8 +2702,8 @@ def render_hermes_page(app: AstraCradleApp) -> None:
     ctk.CTkSwitch(t_safe, text="Dynamic Smart Model Routing (Fast 4B-9B model for simple chat -> Heavy 35B for coding/research)", variable=dyn_route_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
     ctk.CTkSwitch(t_safe, text="Allow AI Web Search, Online Docs Research & Skill URL Fetch (keeps local GPU model offline)", variable=web_search_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
     ctk.CTkSwitch(t_safe, text="Require explicit approval / dry-run before risky changes (Recommended)", variable=req_app_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
-    ctk.CTkSwitch(t_safe, text="Enable scheduled Stephen AI Cron tasks while AstraCradle runs", variable=cron_en_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
-    ctk.CTkSwitch(t_safe, text="Speak Stephen AI replies aloud offline (TTS via espeak-ng / spd-say)", variable=voice_tts_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
+    ctk.CTkSwitch(t_safe, text="Enable scheduled Astra Agent Cron tasks while AstraCradle runs", variable=cron_en_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
+    ctk.CTkSwitch(t_safe, text="Speak Astra Agent replies aloud offline (TTS via espeak-ng / spd-say)", variable=voice_tts_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
 
     # Library Storage Cap (1 GB – 200 GB) + Auto-Prune / Auto-Download Card
     lib_card = ctk.CTkFrame(t_safe, fg_color=p.bg_elevated, corner_radius=9)
@@ -2671,7 +2712,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
     lib_st_t4 = hm.get_library_stats(cfg)
     lib_hdr_lbl = ctk.CTkLabel(
         lib_card,
-        text=f"Skill & Knowledge Library Storage Cap: {cur_gb} GB (Used: {lib_st_t4['total_mb']} MB · {lib_st_t4['skills_count']} Skills · {lib_st_t4['total_items']} Ref Items)",
+        text=f"Library target (not enforced; file cleanup is temporarily disabled): {cur_gb} GB (Indexed: {lib_st_t4['total_mb']} MB · {lib_st_t4['skills_count']} Skills · {lib_st_t4['total_items']} Ref Items)",
         font=f["body_bold"],
         text_color=p.accent_cyan,
     )
@@ -2685,7 +2726,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
         app.cfg_mgr.save(cfg)
         hm.write_config_yaml(cfg)
         lib_hdr_lbl.configure(
-            text=f"Skill & Knowledge Library Storage Cap: {gb} GB (Used: {lib_st_t4['total_mb']} MB · {lib_st_t4['skills_count']} Skills · {lib_st_t4['total_items']} Ref Items)"
+            text=f"Library target (not enforced; file cleanup is temporarily disabled): {gb} GB (Indexed: {lib_st_t4['total_mb']} MB · {lib_st_t4['skills_count']} Skills · {lib_st_t4['total_items']} Ref Items)"
         )
 
     t4_slider = ctk.CTkSlider(lib_row_t4, from_=1, to=200, number_of_steps=199, width=320, command=_on_t4_lib_slider)
@@ -2700,10 +2741,10 @@ def render_hermes_page(app: AstraCradleApp) -> None:
         cfg.hermes_library_auto_prune = bool(lib_prune_var.get())
         app.cfg_mgr.save(cfg)
         hm.write_config_yaml(cfg)
-        app.show_toast("Updated Knowledge Library auto-download & auto-prune settings.")
+        app.show_toast("Updated Knowledge Library auto-download setting; cleanup remains unavailable.")
 
     ctk.CTkSwitch(lib_card, text="Auto-download & store useful web references into Library", variable=lib_pref_var, command=_save_lib_flags).pack(anchor="w", padx=10, pady=2)
-    ctk.CTkSwitch(lib_card, text="Auto-prune old, unused, or flagged-incorrect web data", variable=lib_prune_var, command=_save_lib_flags).pack(anchor="w", padx=10, pady=(2, 8))
+    ctk.CTkSwitch(lib_card, text="Auto-prune unavailable (quota not enforced)", variable=lib_prune_var, command=_save_lib_flags, state="disabled").pack(anchor="w", padx=10, pady=(2, 8))
 
     # Autonomous Guardian + Silent Diagnostics Card
     g_status = hm.get_autonomous_guardian_status()
@@ -2739,32 +2780,27 @@ def render_hermes_page(app: AstraCradleApp) -> None:
 
     ctk.CTkButton(g_btn_row, text="Run Autonomous Sweep Now", width=200, height=28, fg_color=p.accent_cyan, text_color="#071216", font=f["small_bold"], command=_run_guardian_now).pack(side="left", padx=(0, 8))
 
-    rocm_info = hm.detect_rocm_multi_gpu_conflict()
-    if rocm_info.get("conflict"):
-        def _fix_rocm_ui() -> None:
-            def _rw() -> None:
-                r = hm.fix_ollama_rocm_systemd(cfg)
-                msg = r.get("message") or ("Applied ROCR_VISIBLE_DEVICES=0 to Ollama!" if r.get("ok") else "Could not apply ROCm fix.")
-                app.after(0, lambda m=msg: (app.show_toast(m), render_hermes_page(app)))
+    def _check_acceleration() -> None:
+        g_lbl.configure(text="Checking local GPU inventory and Ollama model placement…")
+        def _worker() -> None:
+            from ...core.local_acceleration import inventory, loaded_models
+            hw=inventory()
+            spec=hm.resolve_provider_spec(cfg)
+            placement=loaded_models(spec['base_url']) if spec.get('provider')=='ollama' else {'status':'unavailable','models':[],'message':'Select local Ollama to check placement.'}
+            cards=', '.join(f"{d['vendor']} {d['card']} ({d['driver']})" for d in hw['gpus']) or 'No readable GPU inventory'
+            rows=[f"{m['name']}: {m['placement']}" + (f" ({m['gpu_memory_percent']}% model memory on GPU)" if m['gpu_memory_percent'] is not None else '') for m in placement['models']]
+            detail=f"CPU: {hw['cpu_vendor']} · {hw['cpu_architecture']}\nAdapters: {cards}\n" + ('\n'.join(rows) if rows else placement['message'])
+            detail+='\nThis does not verify driver support or enforce a VRAM reserve.'
+            app.after(0,lambda: g_lbl.configure(text=detail))
+        threading.Thread(target=_worker,daemon=True).start()
 
-            threading.Thread(target=_rw, daemon=True).start()
-
-        ctk.CTkButton(
-            g_btn_row,
-            text="Fix AMD Multi-GPU Ollama (ROCR=0)",
-            width=240,
-            height=28,
-            fg_color=p.accent_brass,
-            text_color="#111111",
-            font=f["small_bold"],
-            command=_fix_rocm_ui,
-        ).pack(side="left")
+    ctk.CTkButton(g_btn_row,text="Check CPU / GPU placement",width=210,height=28,fg_color=p.accent_jade,text_color="#071510",font=f["small_bold"],command=_check_acceleration).pack(side="left",padx=(0,8))
 
     dep_row = ctk.CTkFrame(t_safe, fg_color="transparent")
     dep_row.pack(fill="x", padx=10, pady=(4, 4))
     dep_status_lbl = ctk.CTkLabel(
         dep_row,
-        text="Dependencies & Fast Model: click to check & download any missing Python packages, companion tools, or fast 8B AI model.",
+        text="Optional dependencies: click to check and install packages or companion tools. Fast model downloads require separate consent.",
         font=f["caption"],
         text_color=p.text_secondary,
         wraplength=520,
@@ -2772,7 +2808,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
     )
 
     def _download_missing_deps_ui() -> None:
-        dep_status_lbl.configure(text="Checking & downloading missing dependencies + fast companion model...", text_color=p.accent_cyan)
+        dep_status_lbl.configure(text="Checking & downloading optional dependencies...", text_color=p.accent_cyan)
 
         def _w() -> None:
             res = hm.check_and_install_missing_dependencies(cfg, install=True)
@@ -2803,7 +2839,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
     gpu_card.pack(fill="x", padx=10, pady=8)
     ctk.CTkLabel(
         gpu_card,
-        text="AI GPU Usage Cap & Learned Game Mode (~1 GB VRAM Reserve)",
+        text="AI offload hints & learned game mode (limits not enforced)",
         font=f["body_bold"],
         text_color=p.accent_jade,
     ).pack(anchor="w", padx=10, pady=(8, 4))

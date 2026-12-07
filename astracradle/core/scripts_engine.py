@@ -302,6 +302,9 @@ class ScriptsEngine:
         is_dry = config.dry_run_default if dry_run is None else dry_run
         actions = target.apply_actions if enable else target.revert_actions
         notes: list[str] = []
+        unavailable = {"clean_temp_caches", "clean_paths", "clean_duplicates", "vacuum_user_logs", "prune_quarantine"}
+        if not is_dry and any(a.get("type") == "exec_action" and a.get("action_id") in unavailable for a in actions):
+            return False, "This script includes cleanup that is temporarily unavailable. No script actions were started."
 
         for act in actions:
             atype = act.get("type")
@@ -315,6 +318,8 @@ class ScriptsEngine:
                 aid = str(act.get("action_id", ""))
                 res = self.executor.execute_action(aid, adapter, config, dry_run=is_dry)
                 notes.append(res.message)
+                if not res.ok:
+                    return False, "Script stopped: " + res.message + " Earlier script actions may already have occurred."
             elif atype == "hibernate_ai_chatbots":
                 mode = str(act.get("mode", "renice"))
                 affected = 0

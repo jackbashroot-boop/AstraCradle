@@ -96,7 +96,9 @@ class GuardedExecutor:
         params = params or {}
         is_dry = config.dry_run_default if dry_run is None else dry_run
 
-        if action_id == "clean_temp_caches":
+        if action_id in {"clean_temp_caches", "clean_paths", "clean_duplicates", "vacuum_user_logs"} and not is_dry:
+            res = ExecutionResult(ok=False, dry_run=False, title="Cleanup unavailable", message="File cleanup is temporarily disabled because quarantine restoration is unavailable; no files were moved or deleted.")
+        elif action_id == "clean_temp_caches":
             res = self._clean_caches(adapter, config, params, is_dry)
         elif action_id == "clean_paths":
             paths = [Path(p) for p in params.get("paths", [])]
@@ -141,6 +143,8 @@ class GuardedExecutor:
         params: dict[str, Any],
         is_dry: bool,
     ) -> ExecutionResult:
+        if not is_dry:
+            return ExecutionResult(ok=False, dry_run=False, title="Cleanup unavailable", message="File cleanup is disabled; no files were moved or deleted.")
         targets = adapter.discover_cache_targets()
         selected_ids = set(params.get("target_ids") or [t.target_id for t in targets if t.selected_by_default])
         paths = [Path(t.path) for t in targets if t.target_id in selected_ids and t.exists]
@@ -154,7 +158,8 @@ class GuardedExecutor:
         config: AppConfig,
         is_dry: bool,
     ) -> ExecutionResult:
-        entry_id = f"act-{uuid.uuid4().hex[:8]}"
+        if not is_dry:
+            return ExecutionResult(ok=False, dry_run=False, title=title, message="File cleanup is disabled; no files were moved or deleted.")
         files_to_clean: list[Path] = []
         for p in paths:
             if adapter.is_path_protected(p):
@@ -176,19 +181,7 @@ class GuardedExecutor:
                 except OSError:
                     sz = 0
                 preview_items.append({"path": str(f), "size": format_bytes(sz)})
-            msg = f"[DRY RUN] Would quarantine {len(files_to_clean)} stale file(s) ({format_bytes(total_bytes)})."
-            self.rollback_mgr.record(
-                RollbackEntry(
-                    entry_id=entry_id,
-                    timestamp=utc_now_iso(),
-                    action_id="clean_temp_caches",
-                    title=title,
-                    dry_run=True,
-                    status="applied",
-                    summary=msg,
-                    bytes_affected=total_bytes,
-                )
-            )
+            msg = f"[PREVIEW ONLY] Found {len(files_to_clean)} candidate file(s) ({format_bytes(total_bytes)}). File cleanup is disabled; nothing was moved or deleted."
             return ExecutionResult(
                 ok=True,
                 dry_run=True,
@@ -196,58 +189,13 @@ class GuardedExecutor:
                 message=msg,
                 bytes_affected=total_bytes,
                 files_affected=len(files_to_clean),
-                entry_id=entry_id,
+                entry_id=None,
                 preview_items=preview_items,
             )
 
-        q_mappings: list[dict[str, str]] = []
-        moved_bytes = 0
-        moved_files = 0
-        for f in files_to_clean:
-            if config.quarantine_enabled:
-                ok, mapping, sz = self.rollback_mgr.quarantine_file(entry_id, f)
-                if ok and mapping:
-                    q_mappings.append(mapping)
-                    moved_bytes += sz
-                    moved_files += 1
-            else:
-                try:
-                    sz = f.stat().st_size
-                    f.unlink(missing_ok=True)
-                    moved_bytes += sz
-                    moved_files += 1
-                except OSError:
-                    pass
-
-        msg = (
-            f"Quarantined {moved_files} stale file(s) ({format_bytes(moved_bytes)}). Reversible in Rollback Vault."
-            if config.quarantine_enabled
-            else f"Deleted {moved_files} stale file(s) ({format_bytes(moved_bytes)})."
-        )
-        self.rollback_mgr.record(
-            RollbackEntry(
-                entry_id=entry_id,
-                timestamp=utc_now_iso(),
-                action_id="clean_temp_caches",
-                title=title,
-                dry_run=False,
-                status="applied",
-                summary=msg,
-                quarantine_paths=q_mappings,
-                bytes_affected=moved_bytes,
-            )
-        )
-        return ExecutionResult(
-            ok=True,
-            dry_run=False,
-            title=title,
-            message=msg,
-            bytes_affected=moved_bytes,
-            files_affected=moved_files,
-            entry_id=entry_id,
-        )
-
     def _vacuum_logs(self, adapter: BaseOSAdapter, config: AppConfig, is_dry: bool) -> ExecutionResult:
+        if not is_dry:
+            return ExecutionResult(ok=False, dry_run=False, title="Cleanup unavailable", message="File cleanup is disabled; no files were moved or deleted.")
         targets = [t for t in adapter.discover_cache_targets() if t.category in ("Logs", "Crash Dumps") and t.exists]
         paths = [Path(t.path) for t in targets]
         if not paths:
@@ -279,17 +227,23 @@ class GuardedExecutor:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
             if proc.returncode == 0:
                 entry_id = f"act-{uuid.uuid4().hex[:8]}"
-                self.rollback_mgr.record(
-                    RollbackEntry(
-                        entry_id=entry_id,
-                        timestamp=utc_now_iso(),
-                        action_id="flush_dns_cache",
-                        title="Flush DNS Cache",
-                        dry_run=False,
-                        status="applied",
-                        summary=f"Executed {' '.join(cmd)} cleanly.",
+                try:
+                    self.rollback_mgr.record(
+                        RollbackEntry(
+                            entry_id=entry_id,
+                            timestamp=utc_now_iso(),
+                            action_id="flush_dns_cache",
+                            title="Flush DNS Cache",
+                            dry_run=False,
+                            status="applied",
+                            summary=f"Executed {' '.join(cmd)} cleanly.",
+                        )
                     )
-                )
+                except Exception:
+                    return ExecutionResult(
+                        ok=False, dry_run=False, title="Flush DNS Cache",
+                        message="DNS cache flush completed, but its history could not be recorded. Do not retry solely because of this warning; inspect recovery history.",
+                    )
                 return ExecutionResult(
                     ok=True,
                     dry_run=False,
@@ -313,6 +267,8 @@ class GuardedExecutor:
         config: AppConfig,
         is_dry: bool,
     ) -> ExecutionResult:
+        if not is_dry:
+            return ExecutionResult(ok=False, dry_run=False, title="Cleanup unavailable", message="File cleanup is disabled; no files were moved or deleted.")
         files: list[Path] = []
         blocked = 0
         for p_str in raw_paths:
@@ -336,42 +292,10 @@ class GuardedExecutor:
                 ok=True,
                 dry_run=True,
                 title="Quarantine Duplicate Files",
-                message=f"[DRY RUN] Would quarantine {len(files)} duplicate file(s) ({format_bytes(total_b)}).",
+                message=f"[PREVIEW ONLY] Found {len(files)} candidate file(s) ({format_bytes(total_b)}). File cleanup is disabled; nothing was moved or deleted.",
                 bytes_affected=total_b,
                 files_affected=len(files),
             )
-
-        entry_id = f"act-{uuid.uuid4().hex[:8]}"
-        moved: list[dict[str, str]] = []
-        total_bytes = 0
-        for fp in files:
-            ok, rec, sz = self.rollback_mgr.quarantine_file(entry_id, fp)
-            if ok and rec:
-                moved.append(rec)
-                total_bytes += sz
-        if moved:
-            self.rollback_mgr.record(
-                RollbackEntry(
-                    entry_id=entry_id,
-                    timestamp=utc_now_iso(),
-                    action_id="clean_duplicates",
-                    title="Quarantine Duplicate Files",
-                    dry_run=False,
-                    status="applied",
-                    summary=f"Quarantined {len(moved)} duplicate file(s) ({format_bytes(total_bytes)}).",
-                    quarantine_paths=moved,
-                    bytes_affected=total_bytes,
-                )
-            )
-        return ExecutionResult(
-            ok=True,
-            dry_run=False,
-            title="Quarantine Duplicate Files",
-            message=f"Quarantined {len(moved)} duplicate file(s), reclaiming {format_bytes(total_bytes)}.",
-            bytes_affected=total_bytes,
-            files_affected=len(moved),
-            entry_id=entry_id if moved else None,
-        )
 
     def _prune_quarantine(self, config: AppConfig, is_dry: bool) -> ExecutionResult:
         q_bytes, q_files = self.rollback_mgr.quarantine_stats()
@@ -382,9 +306,12 @@ class GuardedExecutor:
                 title="Prune Quarantine Vault",
                 message=f"[DRY RUN] Quarantine holds {q_files} file(s) ({format_bytes(q_bytes)}).",
             )
-        removed, freed = self.rollback_mgr.prune_quarantine(
-            config.quarantine_retention_days, config.quarantine_max_mb
-        )
+        try:
+            removed, freed = self.rollback_mgr.prune_quarantine(
+                config.quarantine_retention_days, config.quarantine_max_mb
+            )
+        except RuntimeError as exc:
+            return ExecutionResult(ok=False, dry_run=False, title="Prune Quarantine Vault", message=str(exc))
         return ExecutionResult(
             ok=True,
             dry_run=False,

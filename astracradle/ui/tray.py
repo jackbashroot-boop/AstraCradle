@@ -28,6 +28,19 @@ def _has_linux_appindicator() -> bool:
     return False
 
 
+def tray_placement_diagnostic(session: str, backend: str, available: bool) -> str:
+    """Describe limits honestly; never force a desktop shell's menu position."""
+    if not available:
+        return "System tray is unavailable; check desktop tray support."
+    if (session or "").strip().lower() == "wayland":
+        if (backend or "").endswith("_xorg"):
+            return "Wayland session using X11 tray fallback: menu positioning may be controlled or constrained by the desktop."
+        return "Wayland tray menu placement is controlled by the desktop shell; actual placement must be checked on this desktop."
+    if (backend or "").endswith("_xorg"):
+        return "X11 tray uses Astra's popup positioning; actual placement depends on panel and screen geometry."
+    return "Tray menu placement depends on the desktop environment."
+
+
 def prepare_xorg_tray_image(img, size: tuple[int, int] = (32, 32), bg_rgba: tuple[int, int, int, int] = (30, 36, 43, 255)):
     """Alpha-composites RGBA tray artwork onto a clean dark panel backdrop and converts to RGB.
 
@@ -139,6 +152,9 @@ class TrayController:
     @property
     def is_xorg_backend(self) -> bool:
         return self.backend_name.endswith("_xorg")
+
+    def placement_diagnostic(self) -> str:
+        return tray_placement_diagnostic(os.environ.get("XDG_SESSION_TYPE", ""), self.backend_name, self.available)
 
     def ensure_running(self) -> bool:
         if self.running:

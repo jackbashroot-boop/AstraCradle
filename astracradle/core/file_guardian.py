@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import closing
+
 import hashlib
 import json
 import os
@@ -69,7 +71,7 @@ class PcFileGuardian:
         return conn
 
     def _init_db(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS file_catalog (
@@ -249,7 +251,7 @@ class PcFileGuardian:
             "captured_at": utc_now_iso(),
         }
         now_iso = utc_now_iso()
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT OR REPLACE INTO system_inventory (key, value_json, updated_at) VALUES (?, ?, ?)",
                 ("pc_profile", json.dumps(inv), now_iso),
@@ -377,7 +379,7 @@ class PcFileGuardian:
         if not chosen_roots:
             chosen_roots = [str(Path.home())]
         self.capture_system_inventory()
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 UPDATE scan_cursor
@@ -421,7 +423,7 @@ class PcFileGuardian:
         if not force and (is_gaming or float(cpu_percent) >= 25.0):
             return {"ran": False, "reason": "pc_busy"}
 
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             cur = conn.execute("SELECT * FROM scan_cursor WHERE id = 1").fetchone()
             if cur is None or (not force and not int(cur["enabled"])):
                 return {"ran": False, "reason": "disabled"}
@@ -436,7 +438,7 @@ class PcFileGuardian:
                 pending = list(roots)
 
         if not pending:
-            with self._lock, self._connect() as conn:
+            with self._lock, closing(self._connect()) as conn, conn:
                 conn.execute(
                     "UPDATE scan_cursor SET completed_full_pass = 1, last_batch_at = ? WHERE id = 1",
                     (utc_now_iso(),),
@@ -501,7 +503,7 @@ class PcFileGuardian:
                 continue
 
         completed = len(pending) == 0
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             if rows_to_upsert:
                 conn.executemany(
                     """
@@ -567,7 +569,7 @@ class PcFileGuardian:
         flagged: list[dict[str, Any]] = []
         now_iso = utc_now_iso()
 
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             cur = conn.execute("SELECT drives_json FROM scan_cursor WHERE id = 1").fetchone()
             drives = json.loads(cur["drives_json"] or "[]") if cur else []
 
@@ -648,7 +650,7 @@ class PcFileGuardian:
 
     def pop_unnotified_alerts(self, limit: int = 5) -> list[dict[str, Any]]:
         """Returns newly raised alerts not yet surfaced to the UI and marks them notified."""
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT alert_id, created_at, severity, title, target_path, reason FROM guardian_alerts WHERE notified = 0 AND acknowledged = 0 ORDER BY created_at DESC LIMIT ?",
                 (max(1, int(limit)),),
@@ -660,14 +662,14 @@ class PcFileGuardian:
             return out
 
     def acknowledge_alerts(self) -> int:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             cur = conn.execute("UPDATE guardian_alerts SET acknowledged = 1 WHERE acknowledged = 0")
             return int(cur.rowcount or 0)
 
     def search_catalog(self, query: str = "", *, risk_filter: str = "", limit: int = 40) -> list[dict[str, Any]]:
         q = f"%{(query or '').strip().lower()}%"
         rf = (risk_filter or "").strip().lower()
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             if rf:
                 rows = conn.execute(
                     "SELECT * FROM file_catalog WHERE risk_level = ? AND (LOWER(path) LIKE ? OR LOWER(category) LIKE ? OR LOWER(risk_reason) LIKE ?) ORDER BY last_scanned_at DESC LIMIT ?",
@@ -681,7 +683,7 @@ class PcFileGuardian:
             return [dict(r) for r in rows]
 
     def get_status(self) -> dict[str, Any]:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
             cur = conn.execute("SELECT * FROM scan_cursor WHERE id = 1").fetchone()
             inv_row = conn.execute("SELECT value_json FROM system_inventory WHERE key = 'pc_profile'").fetchone()
             risk_counts = {

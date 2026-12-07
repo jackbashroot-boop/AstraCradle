@@ -514,6 +514,27 @@ class LifecycleManager:
     ) -> UninstallSummary:
         """Safely reverts active scripts, optionally restores quarantine, removes shortcuts/hooks/links, and deletes all AstraCradle data."""
         summary = UninstallSummary(ok=True)
+        # The remaining uninstall steps delete by name, run privileged cleanup,
+        # and trust a broad data-directory heuristic. Until ownership and task
+        # coordination are verifiable, refuse the whole operation before any
+        # side effect, even when the user chose to keep application data.
+        summary.ok = False
+        summary.notes.append("Uninstall stopped before changes: safe removal is temporarily unavailable; files and running services were left unchanged.")
+        return summary
+        # Fail closed before shutdown, rollback, shortcuts or data deletion.
+        # Until quarantine restoration is recoverable, never assume that a
+        # partially restored or malformed ledger makes deletion safe.
+        from .uninstall_guard import check_uninstall_quarantine
+        allowed, reason = check_uninstall_quarantine(
+            self.cfg_mgr.quarantine_dir,
+            (self.cfg_mgr.rollback_path, self.cfg_mgr.rollback_bak_path),
+            delete_user_data=delete_user_data,
+            restore_quarantine_first=restore_quarantine_first,
+        )
+        if not allowed:
+            summary.ok = False
+            summary.notes.append("Uninstall stopped before changes: " + reason)
+            return summary
         home = Path.home()
 
         # 0. Gracefully stop any other running AstraCradle GUI/tray instance first
@@ -560,46 +581,11 @@ class LifecycleManager:
         except Exception:
             pass
 
-        # 3b. Remove global CLI symlinks (~/.local/bin/astracradle*) and CachyOS/Fish Wi-Fi hooks/timers
-        removed_cli: list[str] = []
-        local_bin = home / ".local" / "bin"
-        for bin_name in ("astracradle", "astracradle-gui", "astracradle-wifi"):
-            cand = local_bin / bin_name
-            try:
-                if cand.is_symlink() or cand.exists():
-                    is_ac_wrapper = cand.is_symlink() or ("astracradle" in cand.read_text(encoding="utf-8", errors="ignore"))
-                    if is_ac_wrapper:
-                        cand.unlink(missing_ok=True)
-                        removed_cli.append(str(cand))
-            except OSError:
-                pass
-        if removed_cli:
-            summary.notes.append(f"Removed {len(removed_cli)} CLI launcher(s) from ~/.local/bin.")
-
-        fish_wifi = home / ".config" / "fish" / "conf.d" / "astracradle_wifi.fish"
-        sd_user = home / ".config" / "systemd" / "user"
-        wifi_svc = sd_user / "astracradle-wifi-opt.service"
-        wifi_tmr = sd_user / "astracradle-wifi-opt.timer"
-        if wifi_tmr.exists() and shutil.which("systemctl"):
-            try:
-                subprocess.run(
-                    ["systemctl", "--user", "disable", "--now", "astracradle-wifi-opt.timer"],
-                    capture_output=True,
-                    timeout=3,
-                    check=False,
-                )
-            except Exception:
-                pass
-        removed_hooks = 0
-        for hook_p in (fish_wifi, wifi_svc, wifi_tmr):
-            if hook_p.exists():
-                try:
-                    hook_p.unlink(missing_ok=True)
-                    removed_hooks += 1
-                except OSError:
-                    pass
-        if removed_hooks:
-            summary.notes.append(f"Removed {removed_hooks} Fish/systemd Wi-Fi hook file(s).")
+        # Paths by name alone do not establish ownership. In particular an
+        # unrelated symlink or custom systemd unit can occupy these names.
+        # Leave CLI launchers and Wi-Fi hooks untouched pending an ownership
+        # manifest and a validated uninstall protocol.
+        summary.notes.append("CLI launchers and Wi-Fi hooks were preserved because ownership could not be verified.")
 
         # 3c. Remove any background schedule units/tasks, reboot persistence, TV failsafe & AstraShield hosts sinkhole
         try:

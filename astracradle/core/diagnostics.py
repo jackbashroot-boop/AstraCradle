@@ -273,20 +273,20 @@ class DiagnosticsEngine:
                 title=f"{adapter.os_family} Integrity, Logs & SSD Hygiene Check",
                 severity="info",
                 summary=(
-                    f"Standard reversible maintenance verification tailored for {adapter.os_family} "
+                    f"Read-only maintenance verification commands tailored for {adapter.os_family} "
                     f"(profile: {config.active_profile})."
                 ),
                 evidence=f"Elevation: {'Admin/Root' if snapshot.is_elevated else 'Standard User (Safe Sandbox)'}",
                 impact_score=0,
-                action_id="vacuum_user_logs",
-                safety_tier="safe_auto",
-                risk_level="zero",
+                action_id=None,
+                safety_tier="guided_manual",
+                risk_level="low",
                 manual_steps=[
-                    "Run AstraCradle's safe user-log rotation & forensic baseline.",
-                    "Optionally run the native OS verification commands below in an elevated shell.",
+                    "Review AstraCradle's user-log rotation & forensic baseline before running any maintenance.",
+                    "Optionally run the read-only OS verification commands below in a terminal.",
                 ],
                 manual_commands=adapter.integrity_check_manual(),
-                can_auto_fix=True,
+                can_auto_fix=False,
             )
         )
 

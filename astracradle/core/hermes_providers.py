@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import ipaddress
+from urllib.parse import urlsplit
 import platform
 import shutil
 import subprocess
@@ -61,44 +63,45 @@ def recommend_models_payload(gpu_collector=None, gpu_power=None) -> dict[str, An
             "Has full headroom for 70B-class tool calling or ultra-fast 35B MoE at 64K context."
         )
     elif effective_vram >= 21.0:
-        tier = "High-End GPU (24GB+ VRAM)"
-        local_model = "qwen3.6:35b"
-        alts = ["qwen3.6:35b", "qwen3.5:27b", "mistral-small:24b"]
-        ctx = 65536
+        tier = "High-End GPU (24GB+ VRAM · 20GB Non-Gaming / 12GB Gaming -> 8GB Stutter Fallback w/ 1GB Buffer)"
+        local_model = "gemma4:26b"
+        alts = ["gemma4:26b", "qwen3:14b", "gemma4:12b", "qwen3.5:9b"]
+        ctx = 16000
         viable = True
         reason = (
             f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM). "
-            "Qwen3.6 35B-A3B MoE activates only ~3B params per token for cloud-rivaling speed & tool accuracy at 64K context."
+            "Uses Gemma 4 26B MoE (~16.9 GB w/ 16K Q8_0 KV cache) under the 19.0 GB ceiling (20 GB max - 1 GB buffer), "
+            "steps to Qwen3 14B (~10.8 GB) under the 12 GB gaming cap, and drops to Qwen3.5 9B (~6.1 GB) if gaming stutters."
         )
     elif effective_vram >= 15.0:
-        tier = "Performance GPU (16GB VRAM)"
-        local_model = "qwen3.5:27b"
-        alts = ["qwen3.5:27b", "gpt-oss:20b", "mistral-small:24b", "qwen3:14b"]
-        ctx = 65536
-        viable = True
-        reason = (
-            f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM). "
-            "Qwen3.5 27B (or gpt-oss 20B) fits cleanly with reliable multi-step function calling."
-        )
-    elif effective_vram >= 10.5:
-        tier = "Sweet-Spot Gaming GPU (12GB VRAM)"
+        tier = "Performance GPU (16GB VRAM · 15GB Ceiling w/ 1GB Buffer)"
         local_model = "qwen3:14b"
         alts = ["qwen3:14b", "gemma4:12b", "qwen3.5:9b"]
-        ctx = 32768
+        ctx = 16000
         viable = True
         reason = (
             f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM). "
-            "Qwen3 14B (~9.3 GB Q4) leaves headroom for 32K agent context and fast tool execution."
+            "Qwen3 14B (~10.8 GB at 16K context) fits cleanly inside the 15.0 GB ceiling (16 GB - 1 GB anti-stutter buffer)."
+        )
+    elif effective_vram >= 10.5:
+        tier = "Gaming VRAM Cap / Sweet-Spot GPU (12GB Cap · 11GB Ceiling w/ 1GB Buffer)"
+        local_model = "qwen3:14b"
+        alts = ["qwen3:14b", "gemma4:12b", "qwen3.5:9b"]
+        ctx = 16000
+        viable = True
+        reason = (
+            f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM). "
+            "Qwen3 14B / Gemma 4 12B (~9.5-10.8 GB w/ 16K Q8_0 KV) fits inside the 11.0 GB ceiling (12 GB - 1 GB buffer)."
         )
     elif effective_vram >= 7.0 or (effective_vram == 0.0 and ram_gb >= 24.0):
-        tier = "Mainstream GPU / High-RAM PC (8GB VRAM)"
+        tier = "Anti-Stutter Fallback / Mainstream GPU (8GB Cap · 7GB Ceiling w/ 1GB Buffer)"
         local_model = "qwen3.5:9b"
         alts = ["qwen3.5:9b", "qwen3:8b", "gemma4:e4b"]
-        ctx = 32768
+        ctx = 16000
         viable = True
         reason = (
             f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM, {ram_gb:.0f} GB RAM). "
-            "Qwen3.5 9B is the strongest 8 GB-class tool-calling model."
+            "Qwen3.5 9B (~6.1 GB at 16K context) fits inside the 7.0 GB ceiling (8 GB - 1 GB anti-stutter buffer)."
         )
     else:
         tier = "Everyday Laptop / Integrated GPU (<8GB VRAM)"
@@ -139,8 +142,20 @@ def resolve_provider_spec(config: AppConfig, rec: dict[str, Any]) -> dict[str, A
     if mode == "local_gpu" or prov == "ollama":
         model = str(getattr(config, "hermes_model", "") or "").strip() or rec["recommended_local_model"]
         base_url = str(getattr(config, "hermes_base_url", "") or "").strip() or "http://127.0.0.1:11434/v1"
-        if local_only and not (base_url.startswith(("http://127.0.0.1", "http://localhost"))):
-            base_url = "http://127.0.0.1:11434/v1"
+        if local_only:
+            # Prefix checks accept attacker-controlled names like localhost.evil.
+            try:
+                parsed = urlsplit(base_url)
+                host = parsed.hostname or ""
+                parsed.port  # force validation
+                is_loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+                safe = (parsed.scheme == "http" and is_loopback and
+                        parsed.username is None and parsed.password is None and
+                        not parsed.query and not parsed.fragment)
+            except ValueError:
+                safe = False
+            if not safe:
+                base_url = "http://127.0.0.1:11434/v1"
         return {
             "mode": "local_gpu",
             "provider": "ollama",
@@ -266,11 +281,16 @@ def list_ollama_cli_models() -> list[str]:
     if not obin:
         return []
     try:
+        env = dict(os.environ)
+        env["OLLAMA_HOST"] = "127.0.0.1:11434"
+        env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+        env["no_proxy"] = "127.0.0.1,localhost,::1"
         p = subprocess.run(
             [obin, "list"],
             capture_output=True,
             text=True,
             timeout=3,
+            env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if p.returncode != 0:

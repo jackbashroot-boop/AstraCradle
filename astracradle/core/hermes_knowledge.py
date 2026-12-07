@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 
 def init_library_db(db_path: Path, items_dir: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     items_dir.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS library_items (
@@ -73,6 +74,24 @@ def chunk_documentation_text(text: str, *, max_chunk_chars: int = 3600, max_chun
         if tail:
             chunks.append(tail)
     return chunks
+
+
+def stable_harvest_chunk_id(topic_id: str, source: str, part_index: int) -> str:
+    """Deterministic identity across process restarts; never normalizes IDs.
+
+    Legacy randomized IDs are intentionally not deleted or guessed during
+    migration; the first new harvest may add another retained record.
+    """
+    import hashlib
+    import json
+    if not isinstance(topic_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,150}", topic_id):
+        raise ValueError("Invalid topic identifier")
+    if not isinstance(source, str) or not source or len(source) > 8192:
+        raise ValueError("Invalid source identifier")
+    if type(part_index) is not int or not 0 <= part_index < 4:
+        raise ValueError("Invalid chunk index")
+    key=json.dumps([topic_id,source,part_index],ensure_ascii=False,separators=(",", ":")).encode("utf-8")
+    return topic_id + "-v2-" + hashlib.sha256(key).hexdigest()[:32]
 
 
 def topic_slug(topic: str) -> str:

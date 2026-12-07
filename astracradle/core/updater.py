@@ -740,167 +740,128 @@ class ModuleAndUpdateManager:
         res = self.check_for_updates(config, check_remote=True, repo_dir=repo_dir)
         base_dir = repo_dir or Path(__file__).resolve().parents[2]
 
-        # 1. If running from a git clone with an upstream remote, pull directly so HEAD & editable .venv stay in sync
+        # 1. If running from a git clone, enforce non-destructive fast-forward-only update (never overwrite dirty/detached/diverged work)
         if res.update_available and (base_dir / ".git").exists() and shutil.which("git"):
             git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-            try:
-                # Heal any leftover interrupted rebase/merge state and clear generated _build_info.json drift
-                git_meta_dir = base_dir / ".git"
-                if (git_meta_dir / "REBASE_HEAD").exists() or (git_meta_dir / "rebase-merge").exists() or (git_meta_dir / "rebase-apply").exists():
-                    subprocess.run(
-                        ["git", "-C", str(base_dir), "rebase", "--abort"],
+            git_meta_dir = base_dir / ".git"
+            in_progress_markers = (
+                "MERGE_HEAD",
+                "REBASE_HEAD",
+                "rebase-merge",
+                "rebase-apply",
+                "CHERRY_PICK_HEAD",
+                "REVERT_HEAD",
+                "BISECT_LOG",
+            )
+            if any((git_meta_dir / m).exists() for m in in_progress_markers):
+                return False, "Git update refused: repository has an in-progress merge, rebase, or operation."
+
+            br_proc = subprocess.run(
+                ["git", "-C", str(base_dir), "symbolic-ref", "--quiet", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                stdin=subprocess.DEVNULL,
+                env=git_env,
+                check=False,
+            )
+            branch = (br_proc.stdout or "").strip()
+            if br_proc.returncode != 0 or not branch or branch == "HEAD":
+                return False, "Git update refused: repository is in detached HEAD state."
+
+            st_proc = subprocess.run(
+                ["git", "-C", str(base_dir), "status", "--porcelain", "--untracked-files=all"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                stdin=subprocess.DEVNULL,
+                env=git_env,
+                check=False,
+            )
+            if st_proc.returncode != 0 or (st_proc.stdout or "").strip():
+                return False, "Git update refused: working tree has modified or untracked files."
+
+            fetch_proc = subprocess.run(
+                ["git", "-C", str(base_dir), "fetch", "--quiet", "origin", branch],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                stdin=subprocess.DEVNULL,
+                env=git_env,
+                check=False,
+            )
+            if fetch_proc.returncode != 0:
+                fetch_err = (fetch_proc.stderr or fetch_proc.stdout or "git fetch failed").strip()
+                return False, f"Git fetch failed ({fetch_err[:180]})."
+
+            pull = subprocess.run(
+                ["git", "-C", str(base_dir), "merge", "--ff-only", "FETCH_HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=25,
+                stdin=subprocess.DEVNULL,
+                env=git_env,
+                check=False,
+            )
+            if pull.returncode != 0:
+                pull_err = (pull.stderr or pull.stdout or "non-fast-forward").strip()
+                return False, f"Git fast-forward update refused ({pull_err[:180]})."
+
+            info = self.get_local_build_info(repo_dir=base_dir)
+            if run_pip:
+                pkg_dir = (base_dir / "astracradle").resolve()
+                already_editable = False
+                try:
+                    import astracradle as _ac_pkg
+
+                    already_editable = Path(_ac_pkg.__file__).resolve().parent == pkg_dir
+                except Exception:
+                    already_editable = False
+                if not already_editable:
+                    pip_proc = subprocess.run(
+                        [
+                            sys.executable,
+                            "-m",
+                            "pip",
+                            "install",
+                            "--quiet",
+                            "--no-build-isolation",
+                            "--no-deps",
+                            "-e",
+                            str(base_dir),
+                        ],
                         capture_output=True,
                         text=True,
-                        timeout=10,
+                        timeout=60,
                         stdin=subprocess.DEVNULL,
-                        env=git_env,
                         check=False,
                     )
-                if (git_meta_dir / "MERGE_HEAD").exists():
-                    subprocess.run(
-                        ["git", "-C", str(base_dir), "merge", "--abort"],
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                        stdin=subprocess.DEVNULL,
-                        env=git_env,
-                        check=False,
-                    )
-                subprocess.run(
-                    ["git", "-C", str(base_dir), "checkout", "--", "astracradle/_build_info.json"],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    stdin=subprocess.DEVNULL,
-                    env=git_env,
-                    check=False,
-                )
-
-                br_proc = subprocess.run(
-                    ["git", "-C", str(base_dir), "rev-parse", "--abbrev-ref", "HEAD"],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    stdin=subprocess.DEVNULL,
-                    env=git_env,
-                    check=False,
-                )
-                branch = (br_proc.stdout or "").strip()
-                if not branch or branch == "HEAD":
-                    branch = "main"
-
-                fetch_proc = subprocess.run(
-                    ["git", "-C", str(base_dir), "fetch", "origin", branch],
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                    stdin=subprocess.DEVNULL,
-                    env=git_env,
-                    check=False,
-                )
-                if fetch_proc.returncode != 0:
-                    subprocess.run(
-                        ["git", "-C", str(base_dir), "fetch", "origin"],
-                        capture_output=True,
-                        text=True,
-                        timeout=20,
-                        stdin=subprocess.DEVNULL,
-                        env=git_env,
-                        check=False,
-                    )
-
-                pull = subprocess.run(
-                    ["git", "-C", str(base_dir), "pull", "--ff-only", "origin", branch],
-                    capture_output=True,
-                    text=True,
-                    timeout=25,
-                    stdin=subprocess.DEVNULL,
-                    env=git_env,
-                    check=False,
-                )
-                if pull.returncode != 0:
-                    pull = subprocess.run(
-                        ["git", "-C", str(base_dir), "pull", "--rebase", "--autostash", "origin", branch],
-                        capture_output=True,
-                        text=True,
-                        timeout=25,
-                        stdin=subprocess.DEVNULL,
-                        env=git_env,
-                        check=False,
-                    )
-                if pull.returncode == 0:
-                    info = self.get_local_build_info(repo_dir=base_dir)
-                    if run_pip:
-                        # Skip slow PyPI build-isolated pip rebuild when package is already editable from base_dir
-                        pkg_dir = (base_dir / "astracradle").resolve()
-                        already_editable = False
-                        try:
-                            import astracradle as _ac_pkg
-
-                            already_editable = Path(_ac_pkg.__file__).resolve().parent == pkg_dir
-                        except Exception:
-                            already_editable = False
-                        if not already_editable:
-                            pip_proc = subprocess.run(
-                                [
-                                    sys.executable,
-                                    "-m",
-                                    "pip",
-                                    "install",
-                                    "--quiet",
-                                    "--no-build-isolation",
-                                    "--no-deps",
-                                    "-e",
-                                    str(base_dir),
-                                ],
-                                capture_output=True,
-                                text=True,
-                                timeout=60,
-                                stdin=subprocess.DEVNULL,
-                                check=False,
-                            )
-                            if pip_proc.returncode != 0:
-                                subprocess.run(
-                                    [sys.executable, "-m", "pip", "install", "--quiet", "--no-deps", "-e", str(base_dir)],
-                                    capture_output=True,
-                                    text=True,
-                                    timeout=90,
-                                    stdin=subprocess.DEVNULL,
-                                    check=False,
-                                )
-                    self.record_install_memory(
-                        install_dir=base_dir,
-                        install_method="github_pull",
-                        step_note=f"Updated from GitHub to {info['display_version']}",
-                        config=config,
-                    )
-                    ok_rel, _, scan_rep = self.settings_profile.scan_and_reload_after_update(
-                        config,
-                        force=True,
-                        keep_startup_reload_marker=True,
-                    )
-                    rel_note = (
-                        f"User settings scanned ({scan_rep.summary()}) & auto-reloaded."
-                        if ok_rel
-                        else f"Settings reload blocked by pre-load scan ({'; '.join(scan_rep.errors[:2])}); kept safe active settings."
-                    )
-                    return True, f"Updated from GitHub to {info['display_version']}! {rel_note} Restart AstraCradle to load changes."
-                pull_err = (pull.stderr or pull.stdout or "git pull failed").strip()
-                self.journal.log_event(
-                    "Updater",
-                    "pull_github",
-                    f"Git pull failed ({pull_err[:180]}); falling back to GitHub zip download",
-                    "Graceful fallback from git pull to GitHub archive bundle",
-                    "warn",
-                )
-            except Exception as exc:
-                self.journal.log_event(
-                    "Updater",
-                    "pull_github",
-                    f"Git pull failed ({exc}); falling back to GitHub zip download",
-                    "Graceful fallback from git pull to GitHub archive bundle",
-                    "warn",
-                )
+                    if pip_proc.returncode != 0:
+                        subprocess.run(
+                            [sys.executable, "-m", "pip", "install", "--quiet", "--no-deps", "-e", str(base_dir)],
+                            capture_output=True,
+                            text=True,
+                            timeout=90,
+                            stdin=subprocess.DEVNULL,
+                            check=False,
+                        )
+            self.record_install_memory(
+                install_dir=base_dir,
+                install_method="github_pull",
+                step_note=f"Updated from GitHub to {info['display_version']}",
+                config=config,
+            )
+            ok_rel, _, scan_rep = self.settings_profile.scan_and_reload_after_update(
+                config,
+                force=True,
+                keep_startup_reload_marker=True,
+            )
+            rel_note = (
+                f"User settings scanned ({scan_rep.summary()}) & auto-reloaded."
+                if ok_rel
+                else f"Settings reload blocked by pre-load scan ({'; '.join(scan_rep.errors[:2])}); kept safe active settings."
+            )
+            return True, f"Updated from GitHub to {info['display_version']}! {rel_note} Restart AstraCradle to load changes."
 
         # 2. Zip-bundle download fallback (for non-git installs or when git pull fails)
         if res.update_available and res.release_notes.startswith("https://"):
@@ -943,7 +904,7 @@ class ModuleAndUpdateManager:
         for ver, bpath in self.find_local_update_bundles():
             if self._parse_ver(ver) > self._parse_ver(__version__):
                 return self.install_update_bundle(bpath, config, allow_same_version=False, run_pip=run_pip)
-        return False, res.status_message
+        return False, getattr(res, "status_message", "No update available.")
 
     def stage_and_apply_local_update(self, config: AppConfig) -> tuple[bool, str]:
         """Verifies staged update payload SHA-256 & optional Ed25519 signature, then applies seamlessly."""

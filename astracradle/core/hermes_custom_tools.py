@@ -413,6 +413,12 @@ class HermesCustomToolsMixin:
                     **({"error": err_txt} if err_txt else {}),
                 }
             elif rec.get("kind") == "python":
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "custom_tool": tname,
+                    "error": "Direct execution of agent-generated Python custom tools is disabled for safety.",
+                }
                 perm = self._effective_permission_level(config)
                 if perm in ("read_only", "safe_user"):
                     return {"ok": False, "blocked": True, "error": "Running Python custom tools requires Level 3 or Level 4 permissions."}

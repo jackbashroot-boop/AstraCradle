@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+
 import json
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -29,6 +32,29 @@ if TYPE_CHECKING:
     from .hermes_agent import HermesRunResult
 
 _WIN_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class _NoModelRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _local_model_url(base_url: str) -> str:
+    """Validate a model destination and pin localhost to IPv4 loopback."""
+    parsed = urllib.parse.urlsplit(base_url)
+    try:
+        host = parsed.hostname or ""
+        port = parsed.port
+        is_loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError as exc:
+        raise ValueError("Local-only model URL is not loopback") from exc
+    if (parsed.scheme != "http" or not is_loopback or parsed.username is not None or
+            parsed.password is not None or parsed.query or parsed.fragment or port == 0):
+        raise ValueError("Local-only model URL is not loopback")
+    if host == "localhost":
+        authority = "127.0.0.1" + (f":{port}" if port is not None else "")
+        return urllib.parse.urlunsplit((parsed.scheme, authority, parsed.path, "", "")).rstrip("/")
+    return base_url.rstrip("/")
 
 
 def _HermesRunResult(**kwargs):
@@ -262,8 +288,12 @@ class HermesChatMixin:
         self,
         config: AppConfig,
         progress_cb: Callable[[str], None] | None = None,
+        *,
+        approval_granted: bool = False,
     ) -> dict[str, Any]:
-        """Background-pulls a lightweight fast companion model (qwen3:8b) if user only has a giant 35B+ model."""
+        """Optionally download a fast companion only after operator consent."""
+        if approval_granted is not True:
+            return {"started": False, "reason": "Operator approval is required before downloading a companion model."}
         if not bool(getattr(config, "hermes_dynamic_model_routing", True)):
             return {"started": False, "reason": "Dynamic routing disabled"}
         ok, pulled = self.find_all_local_ollama_models()
@@ -345,7 +375,7 @@ class HermesChatMixin:
             docs.append((f"skill:{sk['slug']}", sk["path"], sk["content"][:2500]))
         if self.sessions_db_path.exists():
             try:
-                with sqlite3.connect(self.sessions_db_path) as sconn:
+                with closing(sqlite3.connect(self.sessions_db_path)) as sconn, sconn:
                     for sid, role, content, ts in sconn.execute(
                         "SELECT session_id, role, content, created_at FROM messages ORDER BY id DESC LIMIT 400"
                     ).fetchall():
@@ -355,7 +385,7 @@ class HermesChatMixin:
                 pass
 
         try:
-            with sqlite3.connect(self.memory_index_path) as conn:
+            with closing(sqlite3.connect(self.memory_index_path)) as conn, conn:
                 conn.execute("DROP TABLE IF EXISTS memory_fts")
                 conn.execute("CREATE VIRTUAL TABLE memory_fts USING fts5(source, ref, body)")
                 conn.executemany("INSERT INTO memory_fts(source, ref, body) VALUES (?, ?, ?)", docs)
@@ -651,17 +681,20 @@ class HermesChatMixin:
             return ""
 
     def _request_mutation_approval(self, title: str, detail: str, config: AppConfig) -> tuple[bool, str]:
-        if not bool(getattr(config, "hermes_require_approval", True)):
-            return True, ""
-        if self.approval_prompt_cb is None:
-            return True, ""
+        """Fail closed: consequential work requires an explicit operator decision.
+
+        A legacy configuration toggle, a missing GUI callback, an exception, or
+        a truthy non-boolean return must never manufacture approval.
+        """
+        if not callable(self.approval_prompt_cb):
+            return False, f"Approval unavailable for: {title}"
         try:
-            approved = bool(self.approval_prompt_cb(title, detail))
-            if not approved:
-                return False, f"User declined approval for: {title}"
-            return True, ""
+            approved = self.approval_prompt_cb(title, detail)
         except Exception:
-            return True, ""
+            return False, f"Approval could not be obtained for: {title}"
+        if approved is not True:
+            return False, f"User did not approve: {title}"
+        return True, ""
 
     _IMAGE_ATTACHMENT_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".ico", ".svg", ".heic")
     _VIDEO_ATTACHMENT_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".flv")
@@ -1071,68 +1104,15 @@ class HermesChatMixin:
 
     @staticmethod
     def detect_rocm_multi_gpu_conflict() -> dict[str, Any]:
-        """Detects Linux AMD multi-GPU (iGPU + discrete Radeon) where Ollama lacks ROCR_VISIBLE_DEVICES=0."""
-        if sys.platform != "linux":
-            return {"conflict": False, "reason": "Not Linux"}
-        try:
-            drm_dir = Path("/sys/class/drm")
-            amd_cards: list[str] = []
-            if drm_dir.exists():
-                for card in sorted(drm_dir.glob("card[0-9]*")):
-                    if "-" in card.name:
-                        continue
-                    vfile = card / "device" / "vendor"
-                    if vfile.exists() and vfile.read_text(encoding="utf-8", errors="ignore").strip().lower() == "0x1002":
-                        amd_cards.append(card.name)
-            if len(amd_cards) < 2:
-                return {"conflict": False, "amd_cards": amd_cards}
-            dropin_dir = Path("/etc/systemd/system/ollama.service.d")
-            has_rocr = False
-            if dropin_dir.exists():
-                for conf in dropin_dir.glob("*.conf"):
-                    txt = conf.read_text(encoding="utf-8", errors="ignore")
-                    if "ROCR_VISIBLE_DEVICES" in txt:
-                        has_rocr = True
-                        break
-            return {
-                "conflict": (not has_rocr),
-                "amd_cards": amd_cards,
-                "dropin_configured": has_rocr,
-                "fix_cmd": (
-                    "mkdir -p /etc/systemd/system/ollama.service.d && "
-                    "printf '[Service]\\nEnvironment=\"ROCR_VISIBLE_DEVICES=0\"\\n' > /etc/systemd/system/ollama.service.d/rocm-gpu.conf && "
-                    "systemctl daemon-reload && systemctl restart ollama"
-                ),
-            }
-        except Exception as exc:
-            return {"conflict": False, "error": str(exc)}
+        """Report multiple AMD cards, not an unverified ROCm conflict."""
+        from .local_acceleration import inventory
+        cards=[d['card'] for d in inventory()['gpus'] if d['vendor']=='AMD']
+        return {'conflict': False, 'amd_cards': cards, 'multiple_amd_cards': len(cards)>1,
+                'reason': 'Multiple devices do not establish a conflict. Device numbering and runtime selection can vary.'}
 
     def fix_ollama_rocm_systemd(self, config: AppConfig) -> dict[str, Any]:
-        """Applies ROCR_VISIBLE_DEVICES=0 to Ollama's systemd unit (using Level 4 sudo prompt if enabled)."""
-        info = self.detect_rocm_multi_gpu_conflict()
-        if not info.get("conflict"):
-            return {"ok": True, "already_configured": True, "message": "Ollama ROCm multi-GPU override is not needed or already configured."}
-        perm = self._effective_permission_level(config)
-        if perm != "sudo_with_prompt":
-            return {
-                "ok": False,
-                "needs_sudo_level": True,
-                "command": info["fix_cmd"],
-                "message": "Switch Hermes Permissions to Level 4 (Sudo When Password Typed) or run the command once in Terminal.",
-            }
-        res = self._run_sudo_prompted(
-            info["fix_cmd"],
-            "Pin Ollama ROCm to discrete GPU 0 (ROCR_VISIBLE_DEVICES=0) to stop AMD multi-GPU crashes",
-            config,
-        )
-        if res.get("ok"):
-            self._clear_runtime_model_health()
-            self.record_hermes_diagnostic(
-                "rocm_systemd_fixed",
-                "info",
-                "Applied ROCR_VISIBLE_DEVICES=0 systemd override and restarted Ollama.",
-            )
-        return res
+        """Never guess a GPU index or alter and restart a system service."""
+        return {'ok': False, 'message': 'No automatic GPU override was applied. Verify actual runtime placement and consult Ollama hardware documentation before changing service settings.'}
 
     def get_autonomous_guardian_status(self) -> dict[str, Any]:
         if not self.autonomous_status_path.exists():
@@ -1296,7 +1276,7 @@ class HermesChatMixin:
             rocm = self.detect_rocm_multi_gpu_conflict()
             rocm_conflict = bool(rocm.get("conflict"))
             if rocm_conflict:
-                warnings.append("AMD multi-GPU ROCm conflict detected (ROCR_VISIBLE_DEVICES=0 recommended)")
+                warnings.append("Multiple AMD adapters detected; check runtime placement before changing GPU settings.")
 
             # 4. Dependency & Fast Companion Model Readiness
             if not is_gaming:
@@ -1355,8 +1335,9 @@ class HermesChatMixin:
                 ):
                     self._last_library_prefetch_ts = now_mono
                     pf = self.prefetch_library_topics(config)
-                    if pf.get("stored", 0) > 0:
-                        actions_taken.append(f"Refreshed {pf['stored']} Knowledge Library web reference(s)")
+                    from .library_reporting import research_status
+                    research_message, _needs_attention = research_status(pf)
+                    actions_taken.append(research_message)
             except Exception:
                 pass
 
@@ -1625,11 +1606,11 @@ class HermesChatMixin:
             f"Live Micro-Agent PC & Program Monitor: {micro_brief or 'standby'}\n"
             f"Internal Deep Memory Index: KnownTopics=[{topics_txt}] | Categories=[{cats_txt}]\n"
             f"User Notes: {user_txt}\nMemory: {mem}\n"
-            "Action & Self-Development Assistant Guidelines: You ARE running directly on the user's local PC inside AstraCradle with REAL OS tools (`astra_micro_agents`, `astra_adapt_preferences`, `astra_file_guardian`, `astra_deep_scan`, `astra_services_and_storage`, `astra_system_status`, `shell_exec`, `sudo_exec`, `list_dir`, `file_read`). "
-            "If Live Micro-Agent PC & Program Monitor reports any `WARN USER / FIX NEEDED` items, proactively warn the user or call `astra_micro_agents(action='auto_fix')` when safe and permitted. "
-            "NEVER say 'I don't have direct access to your hardware or operating system', 'I cannot switch to Fish shell', or 'I can't scan/catalog files or run processes'. "
-            "You CAN adapt on the fly: when the user gives a standing rule or shell preference (e.g. 'from now on use Fish instead of bash', 'always...', 'never...'), IMMEDIATELY call `astra_adapt_preferences` (`set_shell` or `add_standing_rule`) so all subsequent commands and restarts follow it! "
-            "When the user asks to scan their PC, catalog all files/drives, passively scan while idle, scan incoming files, or notify BEFORE risky items turn on, IMMEDIATELY call `astra_file_guardian(action='start_full_catalog_and_guard')` (and `sudo_exec` when Permission Level 4 allows elevated inspection, or note how to enable Level 4 for root-only paths). "
+            "Action & Self-Development Assistant Guidelines: You ARE running directly on the user's local PC inside AstraCradle with REAL OS tools (`astra_micro_agents`, `astra_adapt_preferences`, `astra_file_guardian`, `astra_deep_scan`, `astra_services_and_storage`, `astra_system_status`, `list_dir`, `file_read`). Raw shell, generated Python execution and agent privilege escalation are disabled even with approval. "
+            "If Live Micro-Agent PC & Program Monitor reports any `WARN USER / FIX NEEDED` items, proactively warn the user; fixes require explicit operator approval. "
+            "Be honest about denied or unavailable tools; never claim an action succeeded without a successful tool result. "
+            "You CAN adapt on the fly: when the user gives a standing rule or shell preference (e.g. 'from now on use Fish instead of bash', 'always...', 'never...'), request `astra_adapt_preferences` (`set_shell` or `add_standing_rule`) and wait for any required operator approval. "
+            "When the user asks to scan their PC, catalog all files/drives, passively scan while idle, scan incoming files, or notify BEFORE risky items turn on, request `astra_file_guardian(action='start_full_catalog_and_guard')` only with explicit operator approval; elevated inspection is not available to the agent. "
             "ALWAYS check your own internal Knowledge Library, MEMORY.md, Skills, and local files FIRST (`astra_knowledge_library(action='deep_recall')` / `memory_search`) before going to `web_search`, especially when a prompt relates to your KnownTopics. "
             "If the user references a picture, video, audio clip, PDF, or Office document, inspect it with `astra_inspect_media` (or attached multimodal frames). "
             "Answer the user's exact request directly—if they ask for improvements, tests, or skills, propose concrete file-specific additions instead of saying no action is needed. "
@@ -1652,6 +1633,13 @@ class HermesChatMixin:
         """Executes one LLM chat-completion turn via OpenAI-compatible, native Ollama (/api/chat), or Anthropic REST API."""
         style = spec.get("api_style", "openai")
         base_url = spec["base_url"].rstrip("/")
+        if spec.get("local_only") is True:
+            base_url = _local_model_url(base_url)
+            model_open = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), _NoModelRedirect()
+            ).open
+        else:
+            model_open = urllib.request.urlopen
 
         if style == "anthropic":
             sys_txt = "\n\n".join(m["content"] for m in messages if m.get("role") == "system" and isinstance(m.get("content"), str))
@@ -1672,7 +1660,7 @@ class HermesChatMixin:
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with model_open(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             text_parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
             return "\n".join(text_parts).strip(), []
@@ -1799,7 +1787,7 @@ class HermesChatMixin:
                 if "max_tokens" in shrunk:
                     shrunk["max_tokens"] = min(int(shrunk.get("max_tokens") or 1024), 1024)
             else:
-                kept_sys = [{"role": "system", "content": "You are Stephen AI, an expert Linux/PC systems assistant. Answer clearly using facts and tools."}]
+                kept_sys = [{"role": "system", "content": "You are the Astra Model Agent, an expert Linux/PC systems assistant. Answer clearly using facts and tools."}]
                 last_user_msg = next((dict(m) for m in reversed(non_sys) if m.get("role") == "user"), {"role": "user", "content": ""})
                 if isinstance(last_user_msg.get("content"), str):
                     last_user_msg["content"] = last_user_msg["content"][:1200]
@@ -1832,7 +1820,7 @@ class HermesChatMixin:
                     headers=headers,
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+                with model_open(req, timeout=req_timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 choice = (data.get("choices") or [{}])[0]
                 return _extract_reply_and_tools(choice.get("message") or {})
@@ -1904,7 +1892,7 @@ class HermesChatMixin:
                 content_parts: list[str] = []
                 think_parts: list[str] = []
                 collected_calls: list[dict[str, Any]] = []
-                with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+                with model_open(req, timeout=req_timeout) as resp:
                     for raw_line in resp:
                         if cancel_event is not None and cancel_event.is_set():
                             break
@@ -1934,7 +1922,7 @@ class HermesChatMixin:
                     "thinking": "".join(think_parts),
                     "tool_calls": collected_calls,
                 })
-            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+            with model_open(req, timeout=req_timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             if "message" in data:
                 return _extract_reply_and_tools(data.get("message") or {})
@@ -1960,7 +1948,7 @@ class HermesChatMixin:
             opts_primary["num_gpu"] = int(gpu_plan["num_gpu_layers"])
 
         native_msgs = _to_native_ollama_messages(messages)
-        if spec["model"] in self._gpu_fallback_models:
+        if spec.get("preview_cpu_only") is True or spec["model"] in self._gpu_fallback_models:
             # Skip already-known crashing GPU stages for this model so replies don't stall waiting for a segfault
             attempts: list[tuple[str, dict[str, Any], bool]] = [
                 ("cpu_safe", {"num_gpu": 0, "num_ctx": min(4096, base_ctx)}, True),
@@ -1993,14 +1981,14 @@ class HermesChatMixin:
                 try_payload["keep_alive"] = str(gpu_plan["keep_alive"])
             try:
                 content, t_calls = _post_chat_ollama_native(try_payload)
-                if idx > 0 or stage_name.startswith("cpu"):
+                if (idx > 0 or stage_name.startswith("cpu")) and spec.get("preview_cpu_only") is not True:
                     if stage_name.startswith("cpu"):
                         self._save_gpu_fallback_model(spec["model"], stage_name)
                     self.record_hermes_diagnostic(
                         "ollama_gpu_runner_fallback",
                         "warning",
                         f"Ollama model '{spec['model']}' recovered on '{stage_name}' stage.",
-                        "If using AMD Ryzen iGPU + Radeon dGPU, apply ROCR_VISIBLE_DEVICES=0 in Ollama systemd override.",
+                        "If multiple GPUs are present, check the runtime device mapping and actual model placement before changing settings.",
                         metadata={"model": spec["model"], "stage": stage_name},
                     )
                 return content, t_calls
@@ -2089,6 +2077,9 @@ class HermesChatMixin:
         if llm_caller is None and spec["mode"] == "local_gpu":
             self.ensure_ollama_running()
         spec["gpu_plan"] = self.compute_gpu_throttle_plan(config)
+        if getattr(config, "hermes_preview_cpu_only", False) is True and spec.get("provider") == "ollama":
+            spec["preview_cpu_only"] = True
+            spec["gpu_plan"] = {"num_gpu_layers": 0, "num_ctx": 2048}
         env_map = self.load_env()
         api_key = env_map.get(spec["env_var"]) or os.environ.get(spec["env_var"], "")
 
@@ -2117,7 +2108,7 @@ class HermesChatMixin:
                 has_images=bool(encoded_imgs),
             )
             spec["model"] = route["model"]
-            spec["think_mode"] = route["think"]
+            spec["think_mode"] = False if spec.get("preview_cpu_only") is True else route["think"]
             spec["dynamic_tier"] = route["tier"]
             if llm_caller is None and route.get("missing_fast_recommendation"):
                 self.ensure_fast_companion_model_async(config)

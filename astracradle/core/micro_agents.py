@@ -73,6 +73,7 @@ class MicroAgentOrchestrator:
     # Micro-Agent 1: Program & Integrity Sentinel
     # ------------------------------------------------------------------
     def _agent_program_integrity(self, config: AppConfig, auto_fix: bool) -> list[MicroAgentFinding]:
+        auto_fix = False  # No repairs until recovery and ownership are safe.
         out: list[MicroAgentFinding] = []
 
         # Check preload env hijacks
@@ -185,6 +186,7 @@ class MicroAgentOrchestrator:
     # Micro-Agent 2: PC Storage & Temp Sentinel
     # ------------------------------------------------------------------
     def _agent_disk_storage(self, config: AppConfig, auto_fix: bool) -> list[MicroAgentFinding]:
+        auto_fix = False  # No repairs until recovery and ownership are safe.
         out: list[MicroAgentFinding] = []
         # 1. Clean orphaned .tmp artifacts inside AstraCradle state/base dirs
         cleaned_tmp = 0
@@ -247,6 +249,7 @@ class MicroAgentOrchestrator:
     # Micro-Agent 3: PC RAM, CPU & Thermal Sentinel
     # ------------------------------------------------------------------
     def _agent_thermal_memory(self, config: AppConfig, auto_fix: bool) -> list[MicroAgentFinding]:
+        auto_fix = False  # No repairs until recovery and ownership are safe.
         out: list[MicroAgentFinding] = []
         try:
             vm = psutil.virtual_memory()
@@ -305,6 +308,7 @@ class MicroAgentOrchestrator:
     # Micro-Agent 4: PC Network & Security Sentinel
     # ------------------------------------------------------------------
     def _agent_network_security(self, config: AppConfig, auto_fix: bool) -> list[MicroAgentFinding]:
+        auto_fix = False  # No repairs until recovery and ownership are safe.
         out: list[MicroAgentFinding] = []
         # 1. Check active defense state file for lockdown / quarantined IPs
         state_p = self.cfg_mgr.state_dir / "active_defense_state.json"
@@ -379,6 +383,7 @@ class MicroAgentOrchestrator:
     # Micro-Agent 5: Startup, Lockfile & Service Sentinel
     # ------------------------------------------------------------------
     def _agent_startup_service(self, config: AppConfig, auto_fix: bool) -> list[MicroAgentFinding]:
+        auto_fix = False  # No repairs until recovery and ownership are safe.
         out: list[MicroAgentFinding] = []
         # 1. Stale single-instance lockfile check
         lock_p = self.cfg_mgr.state_dir / "astracradle.lock"
@@ -434,66 +439,12 @@ class MicroAgentOrchestrator:
     # Orchestration & AI Briefings
     # ------------------------------------------------------------------
     def run_scan(self, config: AppConfig, *, auto_fix: bool = True) -> MicroAgentReport:
-        t0 = time.perf_counter()
-        tasks = {
-            "program_integrity": self._agent_program_integrity,
-            "disk_storage": self._agent_disk_storage,
-            "thermal_memory": self._agent_thermal_memory,
-            "network_security": self._agent_network_security,
-            "startup_service": self._agent_startup_service,
-        }
-        all_findings: list[MicroAgentFinding] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            futs = {pool.submit(fn, config, auto_fix): name for name, fn in tasks.items()}
-            for fut, _name in futs.items():
-                try:
-                    all_findings.extend(fut.result(timeout=4.0))
-                except Exception:
-                    pass
-
-        auto_fixed = [f.title for f in all_findings if f.fixed]
-        ai_warnings = [
-            f"[{f.severity.upper()}:{f.agent}] {f.title} ({f.detail})"
-            for f in all_findings
-            if f.notify_ai and not f.fixed and f.title not in self._dismissed_titles
-        ]
-        unresolved_warn = [f for f in all_findings if not f.fixed and f.severity in ("warning", "critical")]
-        dur_ms = (time.perf_counter() - t0) * 1000.0
-        summary = (
-            f"Micro-Agents ({len(tasks)} active, {dur_ms:.1f}ms): "
-            f"{len(auto_fixed)} auto-fixed · {len(ai_warnings)} AI warning(s) · "
-            f"{'HEALTHY' if not unresolved_warn else 'ATTENTION NEEDED'}"
-        )
-        rep = MicroAgentReport(
-            ok=(len(unresolved_warn) == 0),
-            duration_ms=dur_ms,
-            agents_run=list(tasks.keys()),
-            findings=all_findings,
-            auto_fixed=auto_fixed,
-            ai_warnings=ai_warnings,
-            summary=summary,
-        )
+        # Preserve all state while the individual scanners and report writes
+        # are being audited. In-memory warning only; no tasks are started.
+        message = "Micro-Agent scanning and auto-repair are temporarily unavailable; no scan or repair was performed."
+        rep = MicroAgentReport(ok=False, duration_ms=0.0, ai_warnings=[message], summary=message)
         with self._lock:
             self._last_report = rep
-            try:
-                self.cfg_mgr.ensure_directories()
-                tid = threading.get_ident()
-                tmp = self.report_path.with_name(f".{self.report_path.name}.{tid}.tmp")
-                tmp.write_bytes(json.dumps(rep.to_dict(), indent=2).encode("utf-8"))
-                tmp.replace(self.report_path)
-            except Exception:
-                pass
-        if (auto_fixed or ai_warnings) and self.journal is not None:
-            try:
-                self.journal.log_event(
-                    component="MicroAgents",
-                    action="micro_agent_sweep",
-                    how=summary,
-                    why="Continuous program + host PC micro-agent health & security scan",
-                    outcome="warning" if ai_warnings else "ok",
-                )
-            except Exception:
-                pass
         return rep
 
     def get_last_report(self) -> MicroAgentReport | None:
@@ -501,7 +452,7 @@ class MicroAgentOrchestrator:
             return self._last_report
 
     def get_ai_alert_brief(self, config: AppConfig | None = None, *, refresh_if_missing: bool = True) -> str:
-        """Compact alert summary injected into Stephen AI context so it can notify the user or auto-fix."""
+        """Compact alert summary injected into Astra Agent context so it can notify the user or auto-fix."""
         with self._lock:
             rep = self._last_report
         if rep is None and refresh_if_missing and config is not None:

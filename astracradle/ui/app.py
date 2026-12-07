@@ -19,6 +19,20 @@ import psutil
 
 from .. import __app_name__, __tagline__, __version__
 from ..core.adblock_shield import AstraShieldManager
+
+
+def _tray_menu_position(x: int, y: int, width: int, height: int,
+                        left: int, top: int, screen_width: int, screen_height: int) -> tuple[int, int]:
+    """Prefer above the pointer; keep the popup inside the known virtual bounds."""
+    right = left + max(1, screen_width)
+    bottom = top + max(1, screen_height)
+    width, height = max(1, width), max(1, height)
+    px = min(max(x, left), max(left, right - width))
+    above = y - height - 24
+    below = y + 24
+    py = above if above >= top else below
+    py = min(max(py, top), max(top, bottom - height))
+    return px, py
 _MISSING_BUILD_MODULES: dict[str, str] = {}
 
 try:
@@ -117,6 +131,11 @@ from ..core.telemetry_history import (
 )
 from ..core.thermal_spc import ThermalSpcMonitor
 from ..core.lan_tv_shield import LanTvAdShield
+try:
+    from ..core.video_buffer_optimizer_experiment import CommandDashboardStreamShieldController
+except ImportError as _imp_err:
+    CommandDashboardStreamShieldController = None  # type: ignore[assignment]
+    _MISSING_BUILD_MODULES["video_buffer_optimizer"] = str(_imp_err)
 from ..core.peripheral_drivers import PeripheralDriverIntegrator
 from ..core.usb_guard import UsbAndPeripheralGuard
 from ..core.updater import ModuleAndUpdateManager
@@ -148,6 +167,7 @@ from .modals import (
     UninstallDialog,
     YesNoActionDialog,
 )
+from .hermes_approval_dialog import HermesApprovalDialog
 from .actions_mixin import AstraCradleActionsMixin
 from .controllers import CommandPaletteModal, LazyPageRegistry, RecentChangesTracker, SessionTimelineTracker
 try:
@@ -244,6 +264,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
     ) -> None:
         super().__init__(className="AstraCradle")
 
+        self._safe_preview = os.environ.get("ASTRACRADLE_SAFE_PREVIEW") == "1"
         self.cfg_mgr = ConfigManager(base_dir=base_dir)
         self.config_obj: AppConfig = self.cfg_mgr.load()
         self.journal = ForensicJournal(self.cfg_mgr)
@@ -297,8 +318,11 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self._missing_build_modules = dict(_MISSING_BUILD_MODULES)
         self.single_instance = SingleInstanceManager(self.cfg_mgr)
         if show_startup_popups:
-            self.single_instance.terminate_existing_instances(timeout_sec=3.0)
-            self.single_instance.acquire()
+            if os.environ.get("ASTRACRADLE_SAFE_PREVIEW") == "1":
+                self.single_instance.acquire_preview()
+            else:
+                self.single_instance.terminate_existing_instances(timeout_sec=3.0)
+                self.single_instance.acquire()
             self._install_signal_handlers()
 
         self.command_db = CommandDatabaseManager(self.cfg_mgr, self.journal)
@@ -364,6 +388,22 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self.conflict_detector = ConflictProgramDetector(self.journal, elevation=self.elevation)
         self.usb_guard = UsbAndPeripheralGuard(self.cfg_mgr, self.journal, elevation=self.elevation)
         self.lan_tv_shield = LanTvAdShield(self.journal)
+        self.stream_shield_ctrl = (
+            CommandDashboardStreamShieldController(
+                self.cfg_mgr.state_dir,
+                cfg_mgr=self.cfg_mgr,
+                journal=self.journal,
+            )
+            if CommandDashboardStreamShieldController is not None
+            else None
+        )
+        if self.stream_shield_ctrl is not None:
+            try:
+                self.stream_shield_ctrl.video_optimizer.ensure_default_enabled_on_startup()
+                self.stream_shield_ctrl.evolution_engine.calibrate_to_host_pc()
+                self.stream_shield_ctrl.run_passive_background_tick()
+            except Exception:
+                pass
         self.wifi_optimizer = WifiChannelOptimizer(self.journal) if WifiChannelOptimizer else None
         self.dual_link_opt = (
             DualLinkOptimizer(
@@ -515,15 +555,22 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         )
         self._astrabeam_server: AstraBeamServer | None = None
         self._global_hotkeys = GlobalHotkeyManager()
-        if show_startup_popups and getattr(self.config_obj, "global_hotkeys_enabled", True):
+        if show_startup_popups and not self._safe_preview and getattr(self.config_obj, "global_hotkeys_enabled", True):
             self._global_hotkeys.start(
                 on_shield=lambda: self._ui_queue.put(("toggle_astrashield", None, None)),
                 on_fix_safe=lambda: self._ui_queue.put(("fix_safe", None, None)),
                 on_widget=lambda: self._ui_queue.put(("toggle_widget", None, None)),
                 on_beam=lambda: self._ui_queue.put(("open_beam", None, None)),
             )
-        if show_startup_popups and (self.config_obj.show_tray_icon or self.config_obj.minimize_to_tray or start_minimized):
+        if show_startup_popups and not self._safe_preview and (self.config_obj.show_tray_icon or self.config_obj.minimize_to_tray or start_minimized):
             tray_ok = self.tray.start()
+            if tray_ok and os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
+                try:
+                    note = self.tray.placement_diagnostic()
+                    self.journal.log_event("TrayController", "wayland_tray_status", note,
+                                           "Report desktop-controlled tray placement without asserting a fix", "warning")
+                except Exception:
+                    pass  # Diagnostics must not prevent the application from starting.
             if not tray_ok and self.tray.last_error:
                 self.journal.log_event(
                     "TrayController",
@@ -598,7 +645,8 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self.bind("<Configure>", self._on_root_configure)
         self.bind("<Unmap>", self._on_window_unmap)
         self._drain_ui_queue()
-        self.after(60, lambda sp=show_startup_popups: self._run_boot_integrity_and_micro_agents_async(show_toast=sp))
+        if not self._safe_preview:
+            self.after(60, lambda sp=show_startup_popups: self._run_boot_integrity_and_micro_agents_async(show_toast=sp))
         if show_startup_popups and getattr(self, "_post_update_settings_notice", ""):
             _notice_txt = str(self._post_update_settings_notice)
             self.after(900, lambda t=_notice_txt: self.show_toast(t, important=True))
@@ -657,32 +705,33 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                 self.after(300, lambda: self.open_setup_wizard(first_run=not self.config_obj.setup_wizard_completed))
             elif not self.config_obj.consent_prompted:
                 self.after(300, lambda: self.open_consent_wizard(first_run=True))
-            if self.config_obj.is_module_enabled("privacy_shield") and self.config_obj.astrashield_auto_start and (
-                self.config_obj.astrashield_enabled
-                or self.config_obj.astrashield_dns_enabled
-                or self.config_obj.astrashield_lan_tv_mode
-            ):
-                self.after(450, self._auto_start_astrashield_async)
-            elif self.config_obj.is_module_enabled("privacy_shield"):
-                fs_msg = self.lan_tv_shield.check_and_run_startup_failsafe(self.adblock_shield)
-                if fs_msg:
-                    self.after(600, lambda m=fs_msg: self.show_toast(m))
-            if self.config_obj.is_module_enabled("hermes_ai"):
-                self.after(700, self._auto_integrate_hermes_gpu_async)
-            if self.config_obj.is_module_enabled("wifi_failover_mesh") and getattr(self.config_obj, "wifi_auto_optimize", True):
-                self.after(900, self._auto_wifi_optimize_async)
-            self.after(950, self._apply_saved_peripheral_integrations_async)
-            if getattr(self.config_obj, "peripheral_hotplug_watcher_enabled", True):
-                self.after(1100, self.peripheral_watcher.start)
-            if start_widget or getattr(self.config_obj, "desktop_widget_enabled", False):
-                self.after(140, self.show_desktop_widget)
-            self.after(700, self._reapply_saved_scripts_on_boot)
-            boot_rb_msg = self.crash_analyzer.check_boot_crash_auto_rollback(
-                self.rollback_mgr,
-                enabled=bool(getattr(self.config_obj, "crash_auto_rollback_on_boot", True)),
-            )
-            if boot_rb_msg:
-                self.after(420, lambda m=boot_rb_msg: self.show_toast(m, color=self.palette.accent_coral))
+            if not self._safe_preview:
+                if self.config_obj.is_module_enabled("privacy_shield") and self.config_obj.astrashield_auto_start and (
+                    self.config_obj.astrashield_enabled
+                    or self.config_obj.astrashield_dns_enabled
+                    or self.config_obj.astrashield_lan_tv_mode
+                ):
+                    self.after(450, self._auto_start_astrashield_async)
+                elif self.config_obj.is_module_enabled("privacy_shield"):
+                    fs_msg = self.lan_tv_shield.check_and_run_startup_failsafe(self.adblock_shield)
+                    if fs_msg:
+                        self.after(600, lambda m=fs_msg: self.show_toast(m))
+                if self.config_obj.is_module_enabled("hermes_ai"):
+                    self.after(700, self._auto_integrate_hermes_gpu_async)
+                if self.config_obj.is_module_enabled("wifi_failover_mesh") and getattr(self.config_obj, "wifi_auto_optimize", True):
+                    self.after(900, self._auto_wifi_optimize_async)
+                self.after(950, self._apply_saved_peripheral_integrations_async)
+                if getattr(self.config_obj, "peripheral_hotplug_watcher_enabled", True):
+                    self.after(1100, self.peripheral_watcher.start)
+                if start_widget or getattr(self.config_obj, "desktop_widget_enabled", False):
+                    self.after(140, self.show_desktop_widget)
+                self.after(700, self._reapply_saved_scripts_on_boot)
+                boot_rb_msg = self.crash_analyzer.check_boot_crash_auto_rollback(
+                    self.rollback_mgr,
+                    enabled=bool(getattr(self.config_obj, "crash_auto_rollback_on_boot", True)),
+                )
+                if boot_rb_msg:
+                    self.after(420, lambda m=boot_rb_msg: self.show_toast(m, color=self.palette.accent_coral))
         elif start_widget:
             self.after(80, self.show_desktop_widget)
 
@@ -866,7 +915,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                 for c in range(6):
                     self.dash_btn_row.grid_columnconfigure(c, weight=(1 if c < cols else 0))
                 for idx, btn in enumerate(self._cmd_btns):
-                    r, c = (0, idx) if cols == 6 else divmod(idx, cols)
+                    r, c = divmod(idx, cols)
                     btn.grid(row=r, column=c, sticky="ew", padx=3, pady=3)
             except Exception:
                 pass
@@ -1292,9 +1341,13 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                 command=lambda: self.on_close(force_quit=True),
             )
             self._tray_ctx_menu = menu
-            px = int(rx) if int(rx) > 0 else int(self.winfo_pointerx())
-            py = int(ry) if int(ry) > 0 else int(self.winfo_pointery())
-            self.update_idletasks()
+            px, py = (int(rx), int(ry)) if (int(rx), int(ry)) != (0, 0) else (int(self.winfo_pointerx()), int(self.winfo_pointery()))
+            menu.update_idletasks()
+            px, py = _tray_menu_position(
+                px, py, menu.winfo_reqwidth(), menu.winfo_reqheight(),
+                self.winfo_vrootx(), self.winfo_vrooty(),
+                self.winfo_vrootwidth(), self.winfo_vrootheight(),
+            )
             menu.tk_popup(px, py)
         except Exception:
             pass
@@ -1599,18 +1652,17 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self.os_pill_label.pack(padx=10, pady=6, anchor="w")
 
         self.nav_buttons: dict[str, ctk.CTkButton] = {}
+        # Duplicated Command Center features (AI/Hermes, Wi-Fi/Router Failover, RF Waves/Presence Radar,
+        # and Hardware Inventory) are consolidated exclusively into the Scryvane Command Center.
+        self._pruned_to_command_center: tuple[str, ...] = ("hermes", "wifi", "rf_waves", "hardware")
         nav_items = [
-            ("dashboard", self.i18n.t("nav.dashboard", "Command Deck"), "Interactive snapshot of AstraCradle options, compact expandable diagnostics & thermals (Ctrl+1)."),
-            ("hermes", "Stephen AI", "Stephen AI agent: auto-matched GPU local model (Ollama), dynamic model scaling, free cloud APIs, persistent memory, self-learned SKILL.md & cron."),
+            ("dashboard", self.i18n.t("nav.dashboard", "System Overview"), "Deterministic system overview, compact expandable diagnostics & thermals (Ctrl+1)."),
             ("monitoring", "Live Monitoring", "Dedicated Live Monitoring category: full charts, detailed sensors, USB/BadUSB audit & conflicts."),
             ("peripherals", "Bluetooth & Peripherals", "All Bluetooth devices & battery monitor (<20% alert), USB/BadUSB guard, audio, displays, keyboards, mice & controllers."),
             ("playbook", self.i18n.t("nav.playbook", "Diagnostics & Playbook"), "Actionable findings with Confidence %, Safe Auto-Fix & copyable DIY steps (Ctrl+2)."),
-            ("hunter", "AI & Process Hunter", "Spot idle AI chatbots (Ollama, LM Studio) & dormant helpers holding RAM (Ctrl+3)."),
+            ("hunter", "Process & RAM Hunter", "Spot idle background processes & dormant helpers holding RAM (Ctrl+3)."),
             ("scripts", self.i18n.t("nav.scripts", "Toggleable Scripts"), "One-click workload modes (Gaming, 3D Render, Compile) with OS hardware snapshots (Ctrl+4)."),
-            ("hardware", self.i18n.t("nav.hardware", "Hardware & Pipelines"), "PC Component Library, Presets, Visual Pipeline Editor & Interactive Fan Curve (Ctrl+5)."),
             ("modules", self.i18n.t("nav.modules", "System Modules"), "Storage cleanup, Startup items, Privacy & AdBlocker Shield, YouTube Safe Ad-Prune & BadUSB Guard (Ctrl+6)."),
-            ("wifi", "Wi-Fi, Failover & Mesh", "Wi-Fi channel optimizer, Ethernet <-> Wi-Fi ping failover & PC Wi-Fi Mesh Array Assistant."),
-            ("rf_waves", "Bandwidth & RF Waves", "Special Category: Live network RX/TX wave oscilloscope & 2.4/5/6 GHz + Bluetooth radio-wave spectrum chart."),
             ("remote_beam", "Remote Stream & Devices", "AstraBeam TLS streaming, iOS/Android/Apple Watch proximity auto-connect, Bluetooth fallback & custom device registry."),
             ("cmd_vault", "Command & Install Vault", "SQLite install commands & reusable script database with quick dropdown picker, copy & custom save."),
             ("scanner", "System Scanner & DB", "Special Category: Multi-drive file & program catalog, passive scanner, new-app watcher, Known Issues DB & quiet auto-repair."),
@@ -1623,29 +1675,25 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         self._full_nav_labels: dict[str, str] = {k: lbl for k, lbl, _ in nav_items}
         self._simple_nav_labels: dict[str, str] = {
             "dashboard": "Home Overview",
-            "hermes": "Stephen AI",
             "peripherals": "Bluetooth & Devices",
             "playbook": "Fix Problems",
             "hunter": "Speed Up Apps",
             "modules": "Clean & Protect",
-            "wifi": "Wi-Fi & Internet",
             "remote_beam": "Phone & Remote",
             "settings": "Settings & Updates",
         }
         self._advanced_nav_keys: tuple[str, ...] = (
             "monitoring",
-            "rf_waves",
             "cmd_vault",
             "scanner",
             "scripts",
-            "hardware",
             "probalance",
             "autoruns",
             "safeguards",
         )
         _group_headers = {
-            "dashboard": "CORE & AI",
-            "peripherals": "DEVICES & NETWORK",
+            "dashboard": "SYSTEM & DIAGNOSTICS",
+            "peripherals": "DEVICES & PERIPHERALS",
             "scripts": "POWER STUDIOS",
         }
         self._sidebar_group_labels: dict[str, ctk.CTkLabel] = {}
@@ -2049,10 +2097,11 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         )
         self._apply_simple_mode(initial=True)
         self.switch_nav("dashboard")
-        self._refresh_github_version_badge_async(
-            prompt_if_outdated=bool(getattr(self.config_obj, "github_hourly_update_check", True))
-            and str(getattr(self.config_obj, "auto_update_mode", "silent_auto")) != "manual"
-        )
+        if not self._safe_preview:
+            self._refresh_github_version_badge_async(
+                prompt_if_outdated=bool(getattr(self.config_obj, "github_hourly_update_check", True))
+                and str(getattr(self.config_obj, "auto_update_mode", "silent_auto")) != "manual"
+            )
 
     def _ui_events_log_path(self) -> Path:
         try:
@@ -2375,7 +2424,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             "wifi": "Wi-Fi Optimizer, Failover & Mesh Assistant",
             "rf_waves": "Bandwidth & RF Radio-Wave Spectrum",
             "remote_beam": "AstraBeam · Tailscale, iOS/Android/Watch & Devices",
-            "hermes": "Stephen AI · Autonomous Agent, GPU Local & Free Cloud",
+            "hermes": "Astra Agent · Autonomous Agent, GPU Local & Free Cloud",
             "cmd_vault": "Install Commands & Script Vault (SQLite)",
             "scanner": "Full System Scanner & Known-Issues DB",
             "probalance": "ProBalance & Latency",
@@ -2548,48 +2597,14 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         )
 
     def open_uninstall_wizard(self) -> None:
-        _, q_count = self.rollback_mgr.quarantine_stats()
-
-        def _do_uninstall(del_data: bool, restore_q: bool, uninst_pkg: bool) -> None:
-            try:
-                if getattr(self, "_astrabeam_server", None) is not None:
-                    self._astrabeam_server.stop()
-                    self._astrabeam_server = None
-            except Exception:
-                pass
-            try:
-                if self.adblock_shield.dns_running:
-                    self.adblock_shield.stop_dns_sinkhole()
-            except Exception:
-                pass
-            try:
-                self.tray.stop()
-            except Exception:
-                pass
-            try:
-                self._global_hotkeys.stop()
-            except Exception:
-                pass
-            summary = self.lifecycle.uninstall_astracradle(
-                self._active_adapter(),
-                self.config_obj,
-                delete_user_data=del_data,
-                restore_quarantine_first=restore_q,
-                uninstall_pip_package=uninst_pkg,
-            )
-            messagebox.showinfo(
-                "AstraCradle Uninstalled",
-                "\n".join(summary.notes) + "\n\nAstraCradle will now close cleanly.",
-            )
-            self.destroy()
-
-        UninstallDialog(
-            self,
-            self.palette,
-            self.fonts,
-            str(self.cfg_mgr.base_dir),
-            q_count,
-            _do_uninstall,
+        # Avoid stopping tray, services or the application: the lifecycle
+        # uninstaller cannot yet verify ownership and recovery safely.
+        messagebox.showwarning(
+            "Uninstall temporarily unavailable",
+            "Safe uninstall is temporarily unavailable while removal and "
+            "quarantine recovery are being corrected. No files were removed "
+            "and no services were stopped. Your data remains in place.",
+            parent=self,
         )
 
     def on_create_shortcuts(self) -> None:
@@ -2728,26 +2743,26 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                     self.after(700, self.on_fix_everything_safe)
                     setup_actions.append("initial safe tune-up")
 
-                if self.config_obj.is_module_enabled("hermes_ai") and payload.get("hermes_auto_setup_now"):
+                if not self._safe_preview and self.config_obj.is_module_enabled("hermes_ai") and payload.get("hermes_auto_setup_now"):
                     h_key = str(payload.get("hermes_api_key") or "").strip()
 
                     def _bg_hermes_wizard_setup() -> None:
                         ok_h, msg_h, st_h = self.hermes_mgr.install_and_setup_hermes(
                             self.config_obj,
                             api_key=h_key,
-                            install_upstream_pkg=True,
+                            install_upstream_pkg=False,
                             pull_local_model=True,
                         )
                         self._hermes_status_cache = st_h
                         self.after(
                             0,
                             lambda: self.show_toast(
-                                "Stephen AI setup complete!" if ok_h else f"Stephen AI: {msg_h[:80]}"
+                                "Astra Agent setup complete!" if ok_h else f"Astra Agent: {msg_h[:80]}"
                             ),
                         )
 
                     threading.Thread(target=_bg_hermes_wizard_setup, daemon=True).start()
-                    setup_actions.append("Stephen AI installing")
+                    setup_actions.append("Astra Agent installing")
                 elif self.config_obj.is_module_enabled("hermes_ai") and str(payload.get("hermes_api_key") or "").strip():
                     spec_h = self.hermes_mgr.resolve_provider_spec(self.config_obj)
                     self.hermes_mgr.save_env_vars({spec_h["env_var"]: str(payload["hermes_api_key"]).strip()})
@@ -3012,6 +3027,17 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
             ),
             ctk.CTkButton(
                 btn_row,
+                text="Smart Stream, Buffer & Router Shield",
+                height=34,
+                corner_radius=8,
+                fg_color=p.accent_jade,
+                hover_color=p.accent_jade_hover,
+                text_color="#071510",
+                font=self.fonts["body_bold"],
+                command=self.on_smart_stream_buffer_router_shield,
+            ),
+            ctk.CTkButton(
+                btn_row,
                 text="Full PC Discovery",
                 height=34,
                 corner_radius=8,
@@ -3069,7 +3095,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         for c in range(init_cols):
             btn_row.grid_columnconfigure(c, weight=1)
         for idx, b in enumerate(self._cmd_btns):
-            r, c = (0, idx) if init_cols == 5 else divmod(idx, 3)
+            r, c = divmod(idx, init_cols)
             b.grid(row=r, column=c, sticky="ew", padx=3, pady=3)
 
         self.cpu_card, self.cpu_val_lbl, self.cpu_sub_lbl, self.cpu_spark = self._make_metric_card(
@@ -4744,24 +4770,22 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         return holder["pw"]
 
     def _prompt_hermes_approval_from_worker(self, title: str, detail: str) -> bool:
-        """Thread-safe interactive approval gate when hermes_require_approval is enabled."""
+        """Review one action on the UI thread; errors and timeouts deny it."""
         def _ask() -> bool:
-            dlg = YesNoActionDialog(
-                self,
-                title=f"Approve Stephen AI Action: {title}",
-                question=f"{detail}\n\nAllow Stephen AI to proceed?",
-                yes_label="Approve",
-                no_label="Deny",
-            )
+            dlg = HermesApprovalDialog(self, title, detail)
             self.wait_window(dlg)
-            return bool(getattr(dlg, "result", False))
+            return getattr(dlg, "approved", False) is True
 
         if threading.current_thread() is threading.main_thread():
             return _ask()
         done = threading.Event()
+        expired = threading.Event()
         holder: dict[str, bool] = {"ok": False}
 
         def _ask_on_ui() -> None:
+            if expired.is_set():
+                done.set()
+                return
             try:
                 holder["ok"] = _ask()
             except Exception:
@@ -4770,8 +4794,10 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                 done.set()
 
         self.after(0, _ask_on_ui)
-        done.wait(timeout=120.0)
-        return holder["ok"]
+        if not done.wait(timeout=120.0):
+            expired.set()
+            return False
+        return holder["ok"] is True
 
     def _render_remote_beam_page(self) -> None:
         if render_remote_beam_page is None:
@@ -4926,7 +4952,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                     self.after(
                         0,
                         lambda m=model_name: (
-                            self.show_toast(f"Stephen AI auto-integrated local GPU model ({m}) — ready offline with zero re-download."),
+                            self.show_toast(f"Astra Agent auto-integrated local GPU model ({m}) — ready offline with zero re-download."),
                             render_hermes_page(self) if self.current_nav == "hermes" else None,
                         ),
                     )
@@ -4953,7 +4979,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
 
     def _render_hermes_page(self) -> None:
         if render_hermes_page is None or self.hermes_mgr is None:
-            self._render_missing_module_notice("hermes", "Stephen AI / Hermes Agent", self._missing_build_modules.get("hermes_agent", self._missing_build_modules.get("pages.hermes_page", "")))
+            self._render_missing_module_notice("hermes", "Astra Agent / Hermes Agent", self._missing_build_modules.get("hermes_agent", self._missing_build_modules.get("pages.hermes_page", "")))
             return
         render_hermes_page(self)
 
@@ -5349,7 +5375,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
         if action == "self_heal_check":
             events, _ = self.self_heal.run_full_self_heal(self._active_adapter(), self.config_obj)
             rep_cnt = sum(1 for e in events if e.repaired_automatically)
-            return True, f"Self-Heal verified {len(events)} invariants ({rep_cnt} auto-repaired)."
+            return False, "Self-Heal is temporarily unavailable; no checks or repairs were performed."
         if action == "scan_reload_settings":
             ok_rel, _, scan_rep = self.settings_profile.scan_and_reload_after_update(
                 self.config_obj, force=True, keep_startup_reload_marker=False
@@ -5374,14 +5400,14 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
 
     def _astrabeam_ai_ask(self, prompt: str) -> tuple[bool, str]:
         if getattr(self, "hermes_mgr", None) is None:
-            return False, "Stephen AI (Hermes) module is not loaded in this build."
+            return False, "Astra Agent (Hermes) module is not loaded in this build."
         try:
             res = self.hermes_mgr.run_prompt(prompt, self.config_obj, session_id="ipad_companion", max_turns=6)
             if res.ok and res.reply:
                 return True, res.reply
-            return False, res.error or "Stephen AI did not return a reply."
+            return False, res.error or "Astra Agent did not return a reply."
         except Exception as exc:
-            return False, f"Stephen AI error: {exc}"
+            return False, f"Astra Agent error: {exc}"
 
     def _on_toggle_astrabeam_host(
         self, port_str: str, fps_str: str, pin_str: str, ts_only: bool, tls_enabled: bool = True
@@ -6432,6 +6458,14 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                     self.history_db.record_tick(snap, pb.health_score, persist_db=persist_now)
                     if persist_now:
                         self._last_history_write = _t.time()
+                        if getattr(self, 'stream_shield_ctrl', None) is not None:
+                            try:
+                                self.stream_shield_ctrl.run_passive_background_tick(
+                                    process_names=[p.name for p in snap.top_processes] + ([focus.process_name] if focus.process_name else []),
+                                    observed_processes=[{'pid': p.pid, 'name': p.name, 'cpu_percent': p.cpu_percent} for p in snap.top_processes],
+                                )
+                            except Exception:
+                                pass
                     res_key = self.config_obj.telemetry_resolution
                     self.history_chart.set_points(
                         self.history_db.query_resolution(res_key, limit=120), resolution=res_key
@@ -6550,7 +6584,7 @@ class AstraCradleApp(AstraCradleActionsMixin, ctk.CTk):
                             def _alert_guardian(items=g_alerts) -> None:
                                 first = items[0]
                                 msg = f"{first.get('title', 'Safety Alert')}: {first.get('target_path', '')} — {first.get('reason', '')}"
-                                self.show_toast(msg, color=self.palette.red, important=True)
+                                self.show_toast(msg, color=self.palette.accent_coral, important=True)
                                 try:
                                     self.tray.notify("AstraCradle File Guardian Warning", msg[:140])
                                 except Exception:
@@ -6692,7 +6726,8 @@ def launch_gui(
     from ..core.single_instance import SingleInstanceManager
 
     si = SingleInstanceManager(ConfigManager(base_dir=base_dir))
-    si.terminate_existing_instances(timeout_sec=3.0)
+    if os.environ.get("ASTRACRADLE_SAFE_PREVIEW") != "1":
+        si.terminate_existing_instances(timeout_sec=3.0)
     app = AstraCradleApp(
         base_dir=base_dir,
         start_minimized=start_minimized,

@@ -297,7 +297,7 @@ def run_cli(args: argparse.Namespace) -> int:
             ok_h, msg_h, st_h = hm.install_and_setup_hermes(
                 cfg,
                 api_key=str(args.hermes_api_key or ""),
-                install_upstream_pkg=True,
+                install_upstream_pkg=False,
                 pull_local_model=True,
                 progress_cb=lambda step, _pct, det: print(f"[{step}] {det}"),
             )

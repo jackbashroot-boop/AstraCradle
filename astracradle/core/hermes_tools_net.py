@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .config import AppConfig
+from .hermes_action_gate import guard_handler_action
 
 
 def handle_network_tool(
@@ -15,6 +16,9 @@ def handle_network_tool(
     perm: str,
 ) -> dict[str, Any] | None:
     """Executes Wi-Fi, LAN/Smart TV sinkhole, and remote continuity tools. Returns None if not handled."""
+    blocked = guard_handler_action(mgr, name, args, config, domain="network")
+    if blocked is not None:
+        return blocked
     if name == "astra_wifi_check":
         from .wifi_channel_optimizer import WifiChannelOptimizer
 

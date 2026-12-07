@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import fcntl
 import os
 from pathlib import Path
+import stat
 import time
 from typing import Iterable
 
@@ -83,6 +85,8 @@ class SingleInstanceManager:
     def __init__(self, cfg_mgr: ConfigManager) -> None:
         self.cfg_mgr = cfg_mgr
         self.lock_path: Path = cfg_mgr.state_dir / "instance.lock"
+        self.preview_lock_path: Path = cfg_mgr.state_dir / "preview-gui.lock"
+        self._preview_lock_fd: int | None = None
 
     @staticmethod
     def is_gui_cmdline(cmdline: Iterable[str] | None) -> bool:
@@ -177,6 +181,8 @@ class SingleInstanceManager:
         include_process_scan: bool = True,
     ) -> list[int]:
         """Gracefully terminates any existing GUI instances (forcing kill if unresponsive)."""
+        if os.environ.get("ASTRACRADLE_SAFE_PREVIEW") == "1":
+            return []
         target_pids = self.find_existing_pids(include_process_scan=include_process_scan)
         if not target_pids:
             return []
@@ -224,8 +230,64 @@ class SingleInstanceManager:
         tmp_path.replace(self.lock_path)
         return self.lock_path
 
+    def acquire_preview(self) -> Path:
+        """Acquires a kernel flock on preview-gui.lock without signaling or unlinking other instances."""
+        self.preview_lock_path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        if hasattr(os, "O_CLOEXEC"):
+            flags |= os.O_CLOEXEC
+        fd = os.open(str(self.preview_lock_path), flags, 0o600)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+                raise OSError("Unsafe preview lock file")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except (BlockingIOError, OSError) as exc:
+                raise RuntimeError("Another AstraCradle preview instance is already running.") from exc
+            payload = json.dumps(
+                {
+                    "pid": os.getpid(),
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                },
+                indent=2,
+            ).encode("utf-8")
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, payload)
+            os.fsync(fd)
+            if self._preview_lock_fd is not None and self._preview_lock_fd != fd:
+                try:
+                    os.close(self._preview_lock_fd)
+                except OSError:
+                    pass
+            self._preview_lock_fd = fd
+            return self.preview_lock_path
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+
     def release(self) -> None:
-        """Removes instance.lock only if it is currently owned by this PID."""
+        """Removes instance.lock only if it is currently owned by this PID, or releases preview flock."""
+        if self._preview_lock_fd is not None:
+            fd = self._preview_lock_fd
+            self._preview_lock_fd = None
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return
+        if os.environ.get("ASTRACRADLE_SAFE_PREVIEW") == "1":
+            return
         try:
             lock_pid = self.read_lock_pid()
             if lock_pid == os.getpid():

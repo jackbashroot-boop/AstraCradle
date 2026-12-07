@@ -383,26 +383,12 @@ class CrashAnalyzer:
         sentinel.unlink(missing_ok=True)
 
     def check_boot_crash_auto_rollback(self, rollback_mgr, enabled: bool = True) -> str | None:
-        """If boot-applied tweaks ended in an unclean crash, auto-rollback the latest applied batch."""
+        """Retain crash evidence and never claim a restore that was not done."""
         sentinel = self.cfg_mgr.state_dir / "boot_tweak_pending.json"
-        if not sentinel.exists():
+        if not os.path.lexists(sentinel):
             return None
-        sentinel.unlink(missing_ok=True)
-        if not enabled:
-            return None
-        entries = [e for e in rollback_mgr.load_entries() if not e.dry_run and e.status == "applied"]
-        if not entries:
-            return None
-        latest = entries[0]
-        ok, msg = rollback_mgr.rollback_entry(latest.entry_id)
-        self.journal.log_event(
-            "CrashAnalyzer",
-            "boot_crash_auto_rollback",
-            f"Auto-rolled back '{latest.title}': {msg}",
-            "Detected incomplete boot tweak sentinel after crash/reboot",
-            "ok" if ok else "warning",
-        )
-        return f"Boot Safety Watchdog auto-reverted '{latest.title}' after unexpected crash."
+        return ("Boot recovery is unavailable; pending crash evidence was preserved. "
+                "No automatic rollback was performed.")
 
     @staticmethod
     def find_repo_crash_dir(cfg_mgr: ConfigManager | None = None) -> Path:

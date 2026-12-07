@@ -217,27 +217,29 @@ class SystemCatalogAndHealer:
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA temp_store=MEMORY;")
-        conn.execute("PRAGMA cache_size=-4000;")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA temp_store=MEMORY;")
+            conn.execute("PRAGMA cache_size=-4000;")
+            return conn
+        except BaseException:
+            conn.close()
+            raise
 
     def _init_db(self) -> None:
         with self._lock:
             try:
-                with self._connect() as conn:
-                    self._create_tables(conn)
-            except sqlite3.DatabaseError:
-                # Self-heal corrupted SQLite DB cleanly
-                bak = self.db_path.with_suffix(".corrupt.bak")
-                if self.db_path.exists():
-                    try:
-                        shutil.move(str(self.db_path), str(bak))
-                    except Exception:
-                        self.db_path.unlink(missing_ok=True)
-                with self._connect() as conn:
-                    self._create_tables(conn)
+                conn = self._connect()
+                try:
+                    with conn:
+                        self._create_tables(conn)
+                finally:
+                    conn.close()
+            except sqlite3.DatabaseError as exc:
+                # A previous backup is evidence, not a disposable destination.
+                # Never rename, overwrite, delete, or silently replace the DB.
+                raise RuntimeError("Catalog database unavailable; original and prior backups were preserved for review") from exc
 
     @staticmethod
     def _create_tables(conn: sqlite3.Connection) -> None:
@@ -531,71 +533,10 @@ class SystemCatalogAndHealer:
         config: AppConfig,
         dry_run: bool = False,
     ) -> tuple[bool, str]:
-        """Applies a reversible, protected fix for a known catalog issue."""
-        p = Path(finding.target_path)
-        action = finding.fix_action
+        """Report only; automatic file changes are unavailable pending safe recovery."""
         if dry_run:
-            return True, f"DRY-RUN: Would apply {action} to {finding.target_path}"
-
-        if action == "quarantine_or_unlink_symlink":
-            if not p.is_symlink():
-                return False, "Target is no longer a symlink."
-            if adapter.is_path_protected(p):
-                return False, f"Protected path blocked: {p}"
-            try:
-                p.unlink()
-                self._record_fix(finding.target_path, finding.issue_id, "unlinked_dangling_symlink", "ok")
-                finding.status = "fixed"
-                return True, f"Removed dangling symlink {p.name}"
-            except OSError as exc:
-                return False, f"Could not remove symlink: {exc}"
-
-        if action == "quarantine_file":
-            if not p.exists():
-                return False, "File no longer exists."
-            if adapter.is_path_protected(p):
-                return False, f"Protected path blocked: {p}"
-            if config.quarantine_enabled:
-                entry_id = f"cat_{uuid.uuid4().hex[:10]}"
-                ok_q, mapping, sz = self.rollback_mgr.quarantine_file(entry_id, p)
-                if ok_q and mapping:
-                    self.rollback_mgr.record(
-                        RollbackEntry(
-                            entry_id=entry_id,
-                            timestamp=utc_now_iso(),
-                            action_id=f"catalog_{finding.issue_id}",
-                            title=f"Catalog Auto-Fix: {finding.title}",
-                            dry_run=False,
-                            status="applied",
-                            summary=f"{finding.explanation} ({p.name}, {sz} B)",
-                            quarantine_paths=[mapping],
-                        )
-                    )
-                    self._record_fix(finding.target_path, finding.issue_id, "quarantined", "ok")
-                    finding.status = "fixed"
-                    return True, f"Safely quarantined {p.name} (reversible in Vault)"
-                return False, f"Could not quarantine {p}"
-            return False, "Quarantine disabled; skipped destructive delete."
-
-        if action == "chmod_user_exec":
-            try:
-                os.chmod(p, p.stat().st_mode | 0o700)
-                self._record_fix(finding.target_path, finding.issue_id, "chmod_u+rwx", "ok")
-                finding.status = "fixed"
-                return True, f"Restored +x executable permission on {p.name}"
-            except OSError as exc:
-                return False, f"chmod failed: {exc}"
-
-        if action == "strip_world_writable":
-            try:
-                os.chmod(p, p.stat().st_mode & ~0o022)
-                self._record_fix(finding.target_path, finding.issue_id, "chmod_go-w", "ok")
-                finding.status = "fixed"
-                return True, f"Hardened permissions (removed g/o write) on {p.name}"
-            except OSError as exc:
-                return False, f"chmod failed: {exc}"
-
-        return False, f"Guided manual/confirm action required: {finding.explanation}"
+            return True, "PREVIEW ONLY: Catalog fixes are disabled; no file was changed."
+        return False, "Catalog fixes are temporarily disabled; no file was changed."
 
     def _record_fix(self, target_path: str, issue_id: str, action_taken: str, outcome: str) -> None:
         now = utc_now_iso()

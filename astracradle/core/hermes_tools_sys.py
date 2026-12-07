@@ -9,6 +9,7 @@ from typing import Any
 import psutil
 
 from .config import AppConfig
+from .hermes_action_gate import guard_handler_action
 from .safe_fix_pipeline import SafeFixPipeline
 from .telemetry import TelemetryCollector, format_bytes
 from .telemetry_history import GpuTelemetryCollector
@@ -26,6 +27,9 @@ def handle_system_tool(
     perm: str,
 ) -> dict[str, Any] | None:
     """Executes system/process/storage tools. Returns None if `name` is not handled here."""
+    blocked = guard_handler_action(mgr, name, args, config, domain="system")
+    if blocked is not None:
+        return blocked
     if name == "astra_system_status":
         tc = mgr.telemetry or TelemetryCollector(config.excluded_processes)
         snap = tc.collect(adapter, include_dns=False, include_process_details=False)

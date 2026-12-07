@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 from pathlib import Path
 import threading
 from typing import Any
@@ -19,6 +20,19 @@ from .modules import (
     MODULE_BY_ID,
     normalize_enabled_modules,
 )
+
+
+class ConfigRecoveryRequired(RuntimeError):
+    """Configuration cannot be read safely; existing files need review."""
+
+
+def _reject_duplicate_config_fields(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ConfigRecoveryRequired("Configuration contains duplicate fields")
+        obj[key] = value
+    return obj
 
 
 DEFAULT_PROTECTED_PROCESSES = [
@@ -482,11 +496,12 @@ class AppConfig:
     rf_wave_band_filter: str = "All Bands"
     hermes_enabled: bool = False
     hermes_local_only: bool = False
+    hermes_preview_cpu_only: bool = False
     hermes_mode: str = "free_cloud"  # free_cloud | local_gpu | custom_api
     hermes_provider: str = "openrouter_free"  # ollama | openrouter_free | gemini_free | groq_free | nous_portal | openai | anthropic | custom
     hermes_model: str = ""
     hermes_base_url: str = ""
-    hermes_context_tokens: int = 32768
+    hermes_context_tokens: int = 16000
     hermes_require_approval: bool = True
     hermes_permission_level: str = "safe_user"  # read_only | safe_user | standard_user | sudo_with_prompt
     hermes_allow_shell: bool = False
@@ -496,7 +511,7 @@ class AppConfig:
     hermes_dynamic_model_routing: bool = True
     hermes_fast_model: str = ""
     hermes_chat_font_size: int = 13
-    hermes_autonomous_guardian: bool = True
+    hermes_autonomous_guardian: bool = False
     hermes_voice_tts_enabled: bool = False
     hermes_library_max_gb: int = 10  # Configurable skill/knowledge library cap (1 GB to 200 GB)
     hermes_library_auto_prune: bool = True
@@ -646,6 +661,7 @@ class AppConfig:
             "astrabeam_tailscale_only",
             "hermes_enabled",
             "hermes_local_only",
+            "hermes_preview_cpu_only",
             "hermes_mode",
             "hermes_provider",
             "hermes_model",
@@ -997,31 +1013,45 @@ class ConfigManager:
         return AppConfig(**filtered)
 
     def load(self) -> AppConfig:
+        """Never replace unreadable configuration or its backup automatically."""
         with self._io_lock:
             self.ensure_directories()
-            if not self.config_path.exists():
+            if not os.path.lexists(self.config_path):
+                if os.path.lexists(self.config_bak_path):
+                    raise ConfigRecoveryRequired("Primary configuration is missing; backup preserved for review")
                 cfg = AppConfig()
+                if os.environ.get("ASTRACRADLE_SAFE_PREVIEW") == "1":
+                    cfg.hermes_local_only = True
+                    cfg.hermes_mode = "local_gpu"
+                    cfg.hermes_provider = "ollama"
+                    cfg.hermes_dynamic_model_routing = False
                 self.save(cfg)
                 return cfg
+            if not getattr(os, "O_NOFOLLOW", 0):
+                raise ConfigRecoveryRequired("Safe configuration reading is unavailable")
             try:
-                raw_bytes = self.config_path.read_bytes()
-                data = json.loads(raw_bytes.decode("utf-8"))
-                if not isinstance(data, dict):
-                    raise ValueError("Config root is not a JSON object")
+                fd = os.open(self.config_path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+            except OSError as exc:
+                raise ConfigRecoveryRequired("Configuration cannot be safely opened") from exc
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 4 * 1024 * 1024:
+                    raise ConfigRecoveryRequired("Configuration is not an eligible regular file")
+                with os.fdopen(fd, "rb") as stream:
+                    fd = -1
+                    raw = stream.read(4 * 1024 * 1024 + 1)
+                if len(raw) > 4 * 1024 * 1024:
+                    raise ConfigRecoveryRequired("Configuration exceeds safe size limit")
+                try:
+                    data = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_config_fields)
+                except (UnicodeError, ValueError, RecursionError) as exc:
+                    raise ConfigRecoveryRequired("Configuration is corrupt; original and backup were preserved") from exc
+                if not isinstance(data, dict) or set(data) - set(AppConfig.__dataclass_fields__):
+                    raise ConfigRecoveryRequired("Configuration format is unsupported; original and backup were preserved")
                 return self._sanitize_config(data)
-            except Exception:
-                if self.config_bak_path.exists():
-                    try:
-                        data = json.loads(self.config_bak_path.read_text(encoding="utf-8"))
-                        if isinstance(data, dict):
-                            cfg = self._sanitize_config(data)
-                            self.save(cfg)
-                            return cfg
-                    except Exception:
-                        pass
-                cfg = AppConfig()
-                self.save(cfg)
-                return cfg
+            finally:
+                if fd != -1:
+                    os.close(fd)
 
     def save(self, cfg: AppConfig, *, sync_profile: bool = True) -> None:
         with self._io_lock:

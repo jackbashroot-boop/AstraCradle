@@ -11,6 +11,7 @@ import customtkinter as ctk
 from ... import __app_name__, __tagline__
 from ...core.advanced_controls import StandaloneBuildRunner
 from ...core.i18n import SUPPORTED_LANGUAGES
+from ...core.library_reporting import research_status
 from ...core.modules import ASTRA_MODULES, INSTALL_BUNDLE_PRESETS, normalize_enabled_modules
 from ..widgets import AnimatedGifLabel, InteractiveFluidSolarCanvas, attach_tooltip, make_badge
 from .custom_rules_benchmarks import render_benchmarks_section, render_custom_rules_section
@@ -763,11 +764,11 @@ def build_settings_page(app: Any) -> None:
         ],
     )
 
-    # Card 5: Stephen AI Skill & Knowledge Library (1 GB – 200 GB)
+    # Card 5: Astra Agent Skill & Knowledge Library (1 GB – 200 GB)
     sec_lib = _make_section_card(
-        "5. Stephen AI Skill & Knowledge Library (1 GB – 200 GB)",
+        "5. Astra Agent Skill & Knowledge Library (1 GB – 200 GB)",
         p.accent_jade,
-        "Configure how much disk space Stephen AI can use to store skills, web docs, and common reference items, with automatic pruning.",
+        "Cleanup is unavailable and the storage target is not enforced; actual disk usage may exceed the indexed document total.",
     )
     cur_lib_gb = max(1, min(200, int(getattr(app.config_obj, "hermes_library_max_gb", 10) or 10)))
     app.set_hermes_lib_gb_var = tk.IntVar(value=cur_lib_gb)
@@ -781,7 +782,7 @@ def build_settings_page(app: Any) -> None:
     lib_slider_box = ctk.CTkFrame(sec_lib, fg_color="transparent")
     lib_val_lbl = ctk.CTkLabel(
         lib_slider_box,
-        text=f"{cur_lib_gb} GB  (Used: {lib_stats['total_mb']} MB · {lib_stats['skills_count']} Skills · {lib_stats['total_items']} Ref Items)",
+        text=f"{cur_lib_gb} GB target, not enforced (Indexed: {lib_stats['total_mb']} MB · {lib_stats['skills_count']} Skills · {lib_stats['total_items']} Ref Items)",
         font=app.fonts["small_bold"],
         text_color=p.accent_cyan,
     )
@@ -790,7 +791,7 @@ def build_settings_page(app: Any) -> None:
         gb = max(1, min(200, int(round(val))))
         app.set_hermes_lib_gb_var.set(gb)
         lib_val_lbl.configure(
-            text=f"{gb} GB  (Used: {lib_stats['total_mb']} MB · {lib_stats['skills_count']} Skills · {lib_stats['total_items']} Ref Items)"
+            text=f"{gb} GB target, not enforced (Indexed: {lib_stats['total_mb']} MB · {lib_stats['skills_count']} Skills · {lib_stats['total_items']} Ref Items)"
         )
 
     lib_slider = ctk.CTkSlider(
@@ -811,14 +812,18 @@ def build_settings_page(app: Any) -> None:
         app.show_toast("Downloading fresh reference topics into Knowledge Library...")
 
         def _rw() -> None:
-            res = app.hermes_mgr.prefetch_library_topics(app.config_obj)
-            app.after(0, lambda: (app.show_toast(f"Library updated ({res.get('stored', 0)} topic(s) stored)."), app._build_settings_page()))
+            try:
+                res = app.hermes_mgr.prefetch_library_topics(app.config_obj)
+            except Exception:
+                res = None
+            message, important = research_status(res)
+            app.after(0, lambda: (app.show_toast(message, important=important), app._build_settings_page()))
 
         threading.Thread(target=_rw, daemon=True).start()
 
     def _settings_prune_lib() -> None:
         pr = app.hermes_mgr.prune_library(app.config_obj, aggressive=True)
-        app.show_toast(f"Pruned {pr.get('removed', 0)} old/unused/incorrect library item(s).")
+        app.show_toast(f"Pruned {pr.get('removed', 0)} item(s)." if pr.get('ok') else "Library cleanup is unavailable.")
         app._build_settings_page()
 
     ctk.CTkButton(lib_actions_box, text="Update Library Now", height=28, width=155, fg_color=p.accent_cyan, text_color="#071217", font=app.fonts["small_bold"], command=_settings_refresh_lib).pack(side="left", padx=(0, 8))
@@ -828,9 +833,9 @@ def build_settings_page(app: Any) -> None:
         sec_lib,
         [
             (
-                "Max Library Size (1 GB – 200 GB)",
+                "Library size target (not enforced)",
                 lib_slider_box,
-                "Adjust disk allowance from 1 GB up to 200 GB for cached web docs, common OS/dev items, and learned skills.",
+                "This target is not enforced; cleanup is unavailable and stored files can grow without limit.",
             ),
             (
                 "Auto-Download Useful References",
@@ -839,13 +844,13 @@ def build_settings_page(app: Any) -> None:
             ),
             (
                 "Auto-Prune Old / Unused / Wrong Data",
-                ctk.CTkSwitch(sec_lib, text="Prune stale, unused & superseded web items", variable=app.set_hermes_lib_prune_var),
-                "Removes outdated, unused, or flagged-incorrect entries automatically and enforces your GB cap.",
+                ctk.CTkSwitch(sec_lib, text="Auto-prune unavailable", variable=app.set_hermes_lib_prune_var, state="disabled"),
+                "Cleanup is disabled; the library size target is not enforced.",
             ),
             (
                 "Library Maintenance",
                 lib_actions_box,
-                "Immediately refresh common topics from the web or prune stale/incorrect entries.",
+                "Refresh common topics from the web. Pruning is unavailable.",
             ),
         ],
     )

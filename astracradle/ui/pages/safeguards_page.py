@@ -8,6 +8,7 @@ import customtkinter as ctk
 from PIL import Image
 
 from ...core.telemetry import format_bytes
+from ...core.rollback import RollbackLedgerError
 from ..widgets import attach_tooltip, make_badge
 
 
@@ -215,7 +216,8 @@ def render_safeguards_page(app: Any) -> None:
     ).pack(side="left", padx=14, pady=10)
     ctk.CTkButton(
         rb_hdr,
-        text="Prune Expired",
+        text="Prune unavailable",
+        state="disabled",
         height=28,
         corner_radius=6,
         fg_color=p.bg_elevated,
@@ -223,7 +225,16 @@ def render_safeguards_page(app: Any) -> None:
         command=lambda: app._run_single_action("prune_quarantine"),
     ).pack(side="right", padx=14, pady=8)
 
-    for entry in app.rollback_mgr.load_entries()[:12]:
+    try:
+        entries = app.rollback_mgr.load_entries()[:12]
+    except RollbackLedgerError:
+        entries = []
+        ctk.CTkLabel(
+            app.safeguards_scroll,
+            text="Rollback ledger could not be safely read. Original and backup were preserved; recovery is unavailable.",
+            font=app.fonts["small"], text_color=p.accent_coral,
+        ).pack(fill="x", padx=12, pady=6)
+    for entry in entries:
         erow = ctk.CTkFrame(
             app.safeguards_scroll, fg_color=p.bg_card, border_width=1, border_color=p.border_subtle, corner_radius=9
         )
@@ -239,7 +250,8 @@ def render_safeguards_page(app: Any) -> None:
         if not entry.dry_run and entry.status == "applied" and entry.quarantine_paths:
             ctk.CTkButton(
                 erow,
-                text="Shred",
+                text="Shred unavailable",
+                state="disabled",
                 width=64,
                 height=26,
                 corner_radius=6,
@@ -251,7 +263,8 @@ def render_safeguards_page(app: Any) -> None:
             ).pack(side="right", padx=(2, 10), pady=6)
             ctk.CTkButton(
                 erow,
-                text="Restore / Undo",
+                text="Restore unavailable",
+                state="disabled",
                 width=106,
                 height=26,
                 corner_radius=6,

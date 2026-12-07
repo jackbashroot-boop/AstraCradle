@@ -1,4 +1,4 @@
-"""OpenAI-compatible tool JSON schemas for Stephen AI (extracted from hermes_agent.py)."""
+"""OpenAI-compatible tool JSON schemas for Astra Model Agent (extracted from hermes_agent.py)."""
 
 from __future__ import annotations
 
@@ -917,4 +917,5 @@ def _cached_base_tool_schemas() -> tuple[dict[str, Any], ...]:
 
 def build_base_tool_schemas() -> list[dict[str, Any]]:
     """Returns all built-in AstraCradle / OS / Network / AI tool definitions."""
-    return list(_cached_base_tool_schemas())
+    _disabled = frozenset({"shell_exec", "sudo_exec", "skill_install_from_url"})
+    return [t for t in _cached_base_tool_schemas() if t.get("function", {}).get("name") not in _disabled]

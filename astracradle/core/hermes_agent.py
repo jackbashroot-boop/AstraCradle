@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+
 from dataclasses import dataclass, field
 from functools import lru_cache
 import html as _html
 import importlib.util
+import ipaddress
 import json
 import os
 from pathlib import Path
 import platform
+import queue
 import re
 import shutil
 import sqlite3
@@ -81,6 +85,8 @@ class HermesHardwareRecommendation:
     optimal_free_model: str
     free_reason: str
 
+
+_OLLAMA_PULL_TIMEOUT_SEC = 1800.0
 
 @dataclass
 class HermesSetupStatus:
@@ -902,7 +908,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
 
     def _init_sessions_db(self) -> None:
         self.hermes_home.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.sessions_db_path) as conn:
+        with closing(sqlite3.connect(self.sessions_db_path)) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -983,8 +989,8 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
             f"  skills_dir: {json.dumps(str(self.skills_dir))}\n"
             "security:\n"
             f"  permission_level: {json.dumps(str(getattr(config, 'hermes_permission_level', 'safe_user')))}\n"
-            f"  require_approval: {'true' if getattr(config, 'hermes_require_approval', True) else 'false'}\n"
-            f"  allow_shell: {'true' if getattr(config, 'hermes_allow_shell', False) else 'false'}\n"
+            "  require_approval: true # enforced for gated mutations\n"
+            "  allow_shell: false # raw agent shell is disabled\n"
             "gpu:\n"
             f"  limit_mode: {json.dumps(str(getattr(config, 'hermes_gpu_limit_mode', 'game_adaptive')))}\n"
             f"  vram_reserve_mb: {int(getattr(config, 'hermes_vram_reserve_mb', 1024) or 1024)}\n"
@@ -1043,8 +1049,11 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
             getattr(config, "hermes_local_only", False) or getattr(config, "hermes_mode", "") == "local_gpu"
         ):
             candidates.append(str(config.hermes_model))
-        candidates.append(rec.recommended_local_model)
-        candidates.extend(rec.local_alternatives)
+        # A named local model is an operator choice, not permission to
+        # silently substitute a different installed model if it is missing.
+        if not candidates:
+            candidates.append(rec.recommended_local_model)
+            candidates.extend(rec.local_alternatives)
 
         matched_tag = None
         for cand in candidates:
@@ -1120,9 +1129,24 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         if url.endswith("/v1"):
             url = url[:-3]
         try:
+            parsed = urllib.parse.urlsplit(url)
+            host = parsed.hostname or ""
+            loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+            parsed.port  # validate port
+            if not (parsed.scheme == "http" and loopback and parsed.username is None and
+                    parsed.password is None and not parsed.query and not parsed.fragment):
+                return False, []
+            # Do not route an allegedly local readiness probe through a proxy,
+            # a redirected destination, or a machine-specific localhost mapping.
+            if host == "localhost":
+                url = urllib.parse.urlunsplit((parsed.scheme, "127.0.0.1" + (f":{parsed.port}" if parsed.port else ""), parsed.path, "", ""))
+            class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *args, **kwargs):
+                    return None
             req = urllib.request.Request(f"{url}/api/tags", method="GET")
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+            with opener.open(req, timeout=2.0) as resp:
+                data = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="ignore"))
                 models = [str(m.get("name", "")) for m in data.get("models", []) if m.get("name")]
                 return True, models
         except Exception:
@@ -1142,6 +1166,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                 stderr=subprocess.DEVNULL,
                 creationflags=_WIN_NO_WINDOW,
                 start_new_session=(platform.system() != "Windows"),
+                env={**os.environ, "OLLAMA_HOST": "127.0.0.1:11434", "NO_PROXY": "localhost,127.0.0.1,::1", "no_proxy": "localhost,127.0.0.1,::1"},
             )
             for _ in range(16):
                 time.sleep(0.5)
@@ -1185,21 +1210,10 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                     ok = (p.returncode == 0) or bool(self.find_ollama_bin())
                     return ok, ("Installed Ollama via Homebrew." if ok else (p.stderr or p.stdout).strip())
                 return False, "Homebrew not found — install Ollama from https://ollama.com/download"
-            # Linux / CachyOS / Arch / Debian / Fedora
-            if shutil.which("pacman") and os.geteuid() == 0:
-                p = subprocess.run(["pacman", "-S", "--noconfirm", "--needed", "ollama"], capture_output=True, text=True, timeout=240)
-                if p.returncode == 0 or self.find_ollama_bin():
-                    return True, "Installed Ollama via pacman."
-            if shutil.which("curl"):
-                p = subprocess.run(
-                    ["sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"],
-                    capture_output=True,
-                    text=True,
-                    timeout=300,
-                )
-                ok = (p.returncode == 0) or bool(self.find_ollama_bin())
-                return ok, ("Installed Ollama via official installer." if ok else (p.stderr or p.stdout or "Install failed").strip())
-            return False, "Install Ollama via your package manager (`sudo pacman -S ollama` on CachyOS) or https://ollama.com/download."
+            # Do not execute a downloaded shell script or invoke elevation
+            # from the agent. The operator installs the verified runtime.
+            return False, ("Install Ollama using your distribution's software manager "
+                           "or the official download page, then run setup again.")
         except Exception as exc:
             return False, f"Ollama install error: {exc}"
 
@@ -1247,6 +1261,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
             return True, f"Model '{matched}' is already downloaded — integrated directly without re-downloading."
         if progress_cb:
             progress_cb(f"Downloading GPU-optimized model '{model}' via Ollama (this may take a few minutes)...")
+        proc = None
         try:
             proc = subprocess.Popen(
                 [obin, "pull", model],
@@ -1254,20 +1269,57 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                 stderr=subprocess.STDOUT,
                 text=True,
                 creationflags=_WIN_NO_WINDOW,
+                # Never let inherited OLLAMA_HOST redirect the pull to a remote
+                # server; the local server itself still accesses the registry.
+                env={**os.environ, "OLLAMA_HOST": "127.0.0.1:11434", "NO_PROXY": "localhost,127.0.0.1,::1", "no_proxy": "localhost,127.0.0.1,::1"},
             )
+            lines: queue.Queue[str] = queue.Queue(maxsize=128)
+            finished = threading.Event()
+            def _reader() -> None:
+                try:
+                    if proc.stdout is not None:
+                        for raw in proc.stdout:
+                            try:
+                                lines.put_nowait(raw[:4096])
+                            except queue.Full:
+                                pass  # progress is informational, not an audit log
+                finally:
+                    finished.set()
+            threading.Thread(target=_reader, name="OllamaPullOutput", daemon=True).start()
             last_line = ""
-            if proc.stdout is not None:
-                for raw in proc.stdout:
-                    ln = raw.strip()
-                    if ln:
-                        last_line = ln
-                        if progress_cb and ("%" in ln or "pulling" in ln.lower() or "success" in ln.lower()):
-                            progress_cb(f"Ollama pull ({model}): {ln[:90]}")
-            rc = proc.wait(timeout=1800)
+            last_progress = 0.0
+            deadline = time.monotonic() + _OLLAMA_PULL_TIMEOUT_SEC
+            while not finished.is_set() or not lines.empty():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Model download exceeded the 30-minute limit")
+                try:
+                    raw = lines.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                ln = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw)
+                ln = "".join(ch for ch in ln if ch.isprintable()).strip()
+                if ln:
+                    last_line = ln[:300]
+                    now = time.monotonic()
+                    if progress_cb and now - last_progress >= 0.5 and ("%" in ln or "pulling" in ln.lower() or "success" in ln.lower()):
+                        progress_cb(f"Ollama pull ({model}): {ln[:90]}")
+                        last_progress = now
+            remaining = max(0.01, deadline - time.monotonic())
+            rc = proc.wait(timeout=remaining)
             if rc == 0:
                 return True, f"Successfully downloaded and verified '{model}'."
             return False, f"Ollama pull failed (exit {rc}): {last_line}"
         except Exception as exc:
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
             return False, f"Model pull failed: {exc}"
 
     def install_and_setup_hermes(
@@ -1275,7 +1327,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         config: AppConfig,
         *,
         api_key: str = "",
-        install_upstream_pkg: bool = True,
+        install_upstream_pkg: bool = False,
         pull_local_model: bool = True,
         progress_cb: Callable[[str, float, str], None] | None = None,
     ) -> tuple[bool, str, HermesSetupStatus]:
@@ -1374,7 +1426,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         sessions_cnt = 0
         if self.sessions_db_path.exists():
             try:
-                with sqlite3.connect(self.sessions_db_path) as conn:
+                with closing(sqlite3.connect(self.sessions_db_path)) as conn, conn:
                     row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
                     sessions_cnt = int(row[0]) if row else 0
             except Exception:
@@ -1388,7 +1440,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
             if model_pulled and not ol_running:
                 summary = f"DOWNLOADED ({spec['model']} ready on disk — click or ask anything to auto-start Ollama)"
             elif ready:
-                summary = f"READY (Local GPU · {spec['model']})"
+                summary = f"READY (Local runtime · {spec['model']}; GPU use not verified)"
             else:
                 summary = f"Needs setup ({'start Ollama' if obin else 'install Ollama'} & pull {spec['model']})"
         else:
@@ -1423,7 +1475,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
     # ------------------------------------------------------------------
     def list_sessions(self, limit: int = 30) -> list[dict[str, str]]:
         self._init_sessions_db()
-        with sqlite3.connect(self.sessions_db_path) as conn:
+        with closing(sqlite3.connect(self.sessions_db_path)) as conn, conn:
             rows = conn.execute(
                 "SELECT session_id, title, updated_at, summary FROM sessions ORDER BY updated_at DESC LIMIT ?",
                 (int(limit),),
@@ -1435,7 +1487,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
 
     def get_session_messages(self, session_id: str, limit: int = 60) -> list[dict[str, str]]:
         self._init_sessions_db()
-        with sqlite3.connect(self.sessions_db_path) as conn:
+        with closing(sqlite3.connect(self.sessions_db_path)) as conn, conn:
             rows = conn.execute(
                 "SELECT role, content, tool_trace, created_at FROM messages WHERE session_id=? ORDER BY id ASC LIMIT ?",
                 (session_id, int(limit)),
@@ -1448,7 +1500,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
     def search_sessions(self, query: str, limit: int = 12) -> list[dict[str, str]]:
         self._init_sessions_db()
         q = f"%{query.strip()}%"
-        with sqlite3.connect(self.sessions_db_path) as conn:
+        with closing(sqlite3.connect(self.sessions_db_path)) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT s.session_id, s.title, m.role, substr(m.content, 1, 180), m.created_at
@@ -1468,7 +1520,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         """Deletes a chat session and all of its stored messages from sessions.db, returning the next active session ID."""
         sid = (str(session_id or "").strip()) or "default"
         self._init_sessions_db()
-        with sqlite3.connect(self.sessions_db_path) as conn:
+        with closing(sqlite3.connect(self.sessions_db_path)) as conn, conn:
             cur_m = conn.execute("DELETE FROM messages WHERE session_id=?", (sid,))
             deleted_msgs = int(cur_m.rowcount or 0)
             cur_s = conn.execute("DELETE FROM sessions WHERE session_id=?", (sid,))
@@ -1493,7 +1545,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         self._init_sessions_db()
         now = utc_now_iso()
         title = (title_hint or content[:54] or "Hermes Session").replace("\n", " ").strip()
-        with sqlite3.connect(self.sessions_db_path) as conn:
+        with closing(sqlite3.connect(self.sessions_db_path)) as conn, conn:
             existing = conn.execute("SELECT session_id FROM sessions WHERE session_id=?", (session_id,)).fetchone()
             if not existing:
                 conn.execute(
@@ -2151,6 +2203,13 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                     f"reserves {reserve_mb} MB / ~1 GB VRAM below max)."
                 )
 
+        # Unknown telemetry is not evidence of an idle GPU. Avoid inventing
+        # a layer count from a generic 36-layer model when no GPU data exists.
+        if mode == "game_adaptive" and vram_total is None and gpu_util is None:
+            num_gpu_layers = None
+        # These are layer/context hints, not enforceable GPU/VRAM limits.
+        reason = (f"Requested GPU layers: {num_gpu_layers if num_gpu_layers is not None else 'runtime default'}; "
+                  f"context: {num_ctx}. Placement, GPU utilization and VRAM reserve are not guaranteed.")
         return {
             "mode": mode,
             "label": HERMES_GPU_MODES[mode]["label"],
@@ -2431,60 +2490,9 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
         return resolve_preferred_shell(pref)
 
     def _run_sudo_prompted(self, cmd: str, reason: str, config: AppConfig, *, timeout: int = 25) -> dict[str, Any]:
-        lvl = self._effective_permission_level(config)
-        if lvl != "sudo_with_prompt":
-            return {
-                "ok": False,
-                "blocked": True,
-                "error": "Sudo/admin commands require Permission Level 4 ('User Control + Sudo Only When You Type Password'). Current level stops below sudo.",
-            }
-        clean_cmd = cmd.strip()
-        if clean_cmd.startswith("sudo "):
-            clean_cmd = clean_cmd[5:].strip()
-        if not clean_cmd:
-            return {"ok": False, "error": "Empty sudo command"}
-        dangerous = ("rm -rf /", "mkfs", "format ", ":(){", "dd if=", "shutdown", "reboot", "del /s /q c:\\")
-        if any(tok in clean_cmd.lower() for tok in dangerous):
-            return {"ok": False, "blocked": True, "error": "Command matched destructive pattern guard even for sudo."}
-
-        runner = self.elevation
-        if runner is None:
-            import getpass
-            from .elevation import ElevationRunner
-
-            def _cli_pw(title: str, prompt_reason: str) -> str | None:
-                try:
-                    if not sys.stdin or not sys.stdin.isatty():
-                        return None
-                    print(f"\n[Hermes AI Sudo Request] {title}\nReason: {prompt_reason}")
-                    return getpass.getpass("Type sudo password (or Enter to cancel): ") or None
-                except Exception:
-                    return None
-
-            runner = ElevationRunner(password_prompt_cb=_cli_pw)
-
-        shell_name, shell_prefix = self._resolve_command_shell(config)
-        argv = ["cmd", "/c", clean_cmd] if platform.system() == "Windows" else [*shell_prefix, clean_cmd]
-        res = runner.run_privileged(
-            argv,
-            reason=f"{reason}\n\nCommand: {clean_cmd}",
-            title="Stephen AI — Sudo / Admin Password Required",
-            timeout=max(10, int(timeout)),
-        )
-        self.journal.log_event(
-            "HermesOS",
-            "sudo_exec",
-            f"Ran elevated: {clean_cmd[:110]} (method={res.method}, rc={res.returncode}, cancelled={res.cancelled})",
-            reason[:140] or "User typed sudo password for Hermes AI task",
-            "ok" if res.ok else ("cancelled" if res.cancelled else "warning"),
-        )
-        return {
-            "ok": res.ok,
-            "cancelled": res.cancelled,
-            "returncode": res.returncode,
-            "stdout": (res.stdout or "")[:3000],
-            "stderr": (res.stderr or res.message or "")[:1000],
-        }
+        # The operator may administer their own system outside the agent.
+        # Model-directed privilege escalation is not an approvable capability.
+        return {"ok": False, "blocked": True, "error": "Agent privilege escalation is disabled by policy."}
 
     def execute_tool(
         self,
@@ -2508,7 +2516,11 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                     "error": decision.reason,
                 }
         except Exception:
-            pass
+            return {"ok": False, "blocked": True, "error": "Agent safety checks unavailable."}
+        # Even successful approval cannot enable raw shell or privilege escalation.
+        if name in ("shell_exec", "sudo_exec"):
+            return {"ok": False, "blocked": True,
+                    "error": "Raw agent shell and privilege escalation are disabled by policy."}
         adapter = get_os_adapter()
         perm = self._effective_permission_level(config)
         try:
@@ -2521,6 +2533,10 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
             net_res = handle_network_tool(self, name, args, config, perm)
             if net_res is not None:
                 return net_res
+            from .hermes_action_gate import guard_handler_action
+            denial = guard_handler_action(self, name, args, config, domain="main")
+            if denial is not None:
+                return denial
 
             if name == "astra_pc_usage_summary":
                 prof = self.get_pc_usage_profile()
@@ -2650,17 +2666,23 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
 
             if name == "file_write":
                 p = Path(str(args.get("path", ""))).expanduser().resolve()
+                from .hermes_action_gate import file_change_detail, protected_agent_path
+                if protected_agent_path(p):
+                    return {"ok": False, "blocked": True, "error": "Agent security boundary is not an approvable write target."}
                 err = self._check_write_permission(p, perm, adapter)
                 if err:
                     return {"ok": False, "blocked": True, "error": err}
-                if not str(p).startswith(str(self.hermes_home.resolve())):
-                    ok_ap, msg_ap = self._request_mutation_approval(
-                        f"Write File {p.name}",
-                        f"Hermes wants to write file:\n{p}",
-                        config,
-                    )
-                    if not ok_ap:
-                        return {"ok": False, "blocked": True, "error": msg_ap}
+                new_content = str(args.get("content", ""))
+                detail = file_change_detail(p, new=new_content)
+                if detail is None:
+                    return {"ok": False, "blocked": True, "error": "File change is too large to review safely."}
+                ok_ap, msg_ap = self._request_mutation_approval(
+                    f"Write File {p.name}",
+                    f"Review the complete replacement JSON before approving:\n{detail}",
+                    config,
+                )
+                if not ok_ap:
+                    return {"ok": False, "blocked": True, "error": msg_ap}
                 if p.exists() and p.is_file():
                     bdir = self.hermes_home / "edit_backups"
                     bdir.mkdir(parents=True, exist_ok=True)
@@ -2668,7 +2690,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                     bak_w.write_text(p.read_text(encoding="utf-8", errors="ignore"), encoding="utf-8")
                     self._record_hermes_rollback("file_write", f"Wrote {p.name}", f"Backup saved at {bak_w}")
                 p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(str(args.get("content", "")), encoding="utf-8")
+                p.write_text(new_content, encoding="utf-8")
                 post_verify: dict[str, Any] = {}
                 if p.suffix == ".py":
                     import py_compile
@@ -2684,6 +2706,9 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
 
             if name == "file_edit":
                 p = Path(str(args.get("path", ""))).expanduser().resolve()
+                from .hermes_action_gate import file_change_detail, protected_agent_path
+                if protected_agent_path(p):
+                    return {"ok": False, "blocked": True, "error": "Agent security boundary is not an approvable write target."}
                 err = self._check_write_permission(p, perm, adapter)
                 if err:
                     return {"ok": False, "blocked": True, "error": err}
@@ -2699,14 +2724,16 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                     return {"ok": False, "error": "old_text not found in file. Read the exact lines with file_read first."}
                 if cnt > 1:
                     return {"ok": False, "error": f"old_text matched {cnt} places; pass more surrounding context for a unique match."}
-                if not str(p).startswith(str(self.hermes_home.resolve())):
-                    ok_ap, msg_ap = self._request_mutation_approval(
-                        f"Edit File {p.name}",
-                        f"Hermes wants to edit:\n{p}",
-                        config,
-                    )
-                    if not ok_ap:
-                        return {"ok": False, "blocked": True, "error": msg_ap}
+                detail = file_change_detail(p, old=old_txt, new=new_txt)
+                if detail is None:
+                    return {"ok": False, "blocked": True, "error": "File change is too large to review safely."}
+                ok_ap, msg_ap = self._request_mutation_approval(
+                    f"Edit File {p.name}",
+                    f"Review the complete replacement JSON before approving:\n{detail}",
+                    config,
+                )
+                if not ok_ap:
+                    return {"ok": False, "blocked": True, "error": msg_ap}
                 bdir = self.hermes_home / "edit_backups"
                 bdir.mkdir(parents=True, exist_ok=True)
                 bak_path = bdir / f"{p.name}.{int(time.time())}.bak"
@@ -3165,7 +3192,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                         "firmware": fw_updates,
                         "snapshot_tool": ("timeshift" if shutil.which("timeshift") else ("snapper" if shutil.which("snapper") else "none")),
                     }
-                snap_prefix = "timeshift --create --comments 'Pre-Stephen-Update' && " if shutil.which("timeshift") else ""
+                snap_prefix = "timeshift --create --comments 'Pre-Astra-Update' && " if shutil.which("timeshift") else ""
                 up_cmd = f"{snap_prefix}pacman -Syu --noconfirm" if pkg_mgr == "pacman" else (f"{snap_prefix}apt-get upgrade -y" if pkg_mgr == "apt" else f"{snap_prefix}dnf upgrade -y")
                 if flatpak_updates:
                     up_cmd = f"{up_cmd} && flatpak update -y"
@@ -3191,7 +3218,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                         "error": (
                             f"Found {len(pending_os)} pending OS package(s) ({pkg_mgr}) and {len(flatpak_updates)} Flatpak update(s), "
                             "but applying OS package upgrades requires Permission Level 4 ('User Control + Sudo Only When You Type Password'). "
-                            "Switch to Level 4 in Stephen AI Safety & Identity and ask again so I can prompt for your sudo password."
+                            "Even Level 4 cannot enable agent privilege escalation; update the system directly as the operator."
                         ),
                     }
                 return self._run_sudo_prompted(up_cmd, "Upgrade OS packages (with pre-upgrade snapshot if available)", config, timeout=300)
@@ -3447,11 +3474,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                         )
                     except Exception:
                         pass
-                    sudo_note = (
-                        "Permission Level 4 is active — I can prompt you for your sudo password via sudo_exec whenever root-owned folders or system fixes require elevation."
-                        if perm == "sudo_with_prompt"
-                        else f"Currently at Permission Level '{perm}': all user-readable drives/files are cataloging passively when PC is idle; switch to Level 4 ('User Control + Sudo Only When You Type Password') in Hermes OS AI if you want sudo password prompts for root-only paths."
-                    )
+                    sudo_note = "Agent-directed privilege escalation is disabled; the operator may administer protected paths directly."
                     return {
                         "ok": True,
                         "action": "start_full_catalog_and_guard",
@@ -3520,7 +3543,7 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                         "ok": True,
                         "preferred_shell": eff_name,
                         "requested": req_sh,
-                        "message": f"Switched active command shell to {eff_name} for all future shell and elevated commands.",
+                        "message": f"Saved preferred shell: {eff_name}. Agent raw shell and elevation remain disabled.",
                     }
                 if act == "add_standing_rule":
                     rule_txt = str(args.get("rule") or "").strip()
@@ -3536,61 +3559,6 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
                     "configured_shell": getattr(config, "hermes_preferred_shell", "auto"),
                     "permission_level": perm,
                 }
-
-            if name == "shell_exec":
-                cmd = str(args.get("command", "")).strip()
-                if not cmd:
-                    return {"ok": False, "error": "Empty command"}
-                if perm in ("read_only", "safe_user"):
-                    return {
-                        "ok": False,
-                        "blocked": True,
-                        "error": "Shell execution requires Level 3 (Up to Just Below Sudo) or Level 4 (Sudo When Password Typed) in Hermes AI Permissions.",
-                    }
-                low = cmd.lower()
-                elev_tokens = ("sudo ", "su ", "doas ", "pkexec ", "runas ")
-                if any(low.startswith(tok) or f" {tok}" in low for tok in elev_tokens):
-                    if perm == "sudo_with_prompt":
-                        return self._run_sudo_prompted(cmd, f"Hermes AI requested elevated shell command: {cmd[:120]}", config)
-                    return {
-                        "ok": False,
-                        "blocked": True,
-                        "error": "Level 3 (Up to Just Below Sudo) blocks sudo/root commands. Switch to Level 4 if you want to type your password when sudo is needed.",
-                    }
-                dangerous = ("rm -rf /", "mkfs", "format ", ":(){", "dd if=", "shutdown", "reboot", "del /s /q c:\\")
-                if any(tok in low for tok in dangerous):
-                    return {"ok": False, "blocked": True, "error": "Command matched destructive pattern guard."}
-                # Ask interactive approval on mutating shell commands when require_approval is enabled
-                read_only_cmds = ("ls ", "cat ", "head ", "tail ", "ps ", "df ", "free ", "uname", "uptime", "whoami", "ip ", "ss ", "nmcli ", "journalctl ", "systemctl status", "systemctl --user status", "grep ", "rg ", "find ", "which ", "pwd")
-                if not any(low.startswith(rc) or low == rc.strip() for rc in read_only_cmds):
-                    ok_ap, msg_ap = self._request_mutation_approval(
-                        "Run Shell Command",
-                        f"Hermes wants to execute:\n{cmd[:320]}",
-                        config,
-                    )
-                    if not ok_ap:
-                        return {"ok": False, "blocked": True, "error": msg_ap}
-                    self._record_hermes_rollback("shell_exec", f"Shell: {cmd[:60]}", f"Executed shell command: {cmd[:180]}")
-                from .runtime_utils import run_command
-
-                shell_name, _shell_prefix = self._resolve_command_shell(config)
-                cmd_res = run_command(cmd, timeout=15.0, c_locale=False, shell_preference=shell_name)
-                self.journal.log_event("HermesOS", "shell_exec", f"Ran ({shell_name}): {cmd[:120]} (rc={cmd_res.returncode})", "Hermes tool", "ok" if cmd_res.ok else "warning")
-                return {
-                    "ok": cmd_res.ok,
-                    "shell": shell_name,
-                    "returncode": cmd_res.returncode,
-                    "timed_out": cmd_res.timed_out,
-                    "stdout": (cmd_res.stdout or "")[:3000],
-                    "stderr": (cmd_res.stderr or cmd_res.error or "")[:1000],
-                }
-
-            if name == "sudo_exec":
-                return self._run_sudo_prompted(
-                    str(args.get("command", "")),
-                    str(args.get("reason", "Hermes AI requested an administrative command.")),
-                    config,
-                )
 
             if name == "memory_save":
                 if perm == "read_only":

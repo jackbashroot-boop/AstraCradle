@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 import re
+import secrets
 import sqlite3
+from contextlib import closing
 from typing import Any, Callable
 import urllib.parse
 import urllib.request
@@ -23,6 +27,7 @@ from .hermes_knowledge import (
     init_library_db as _init_library_db_helper,
     simplify_search_keywords as _simplify_keywords_helper,
     topic_slug as _topic_slug_helper,
+    stable_harvest_chunk_id as _stable_harvest_chunk_id,
 )
 from .models import utc_now_iso
 
@@ -60,14 +65,15 @@ class HermesLibraryMixin:
 
         self._init_library_db()
         refs_added = 0
-        with sqlite3.connect(self.library_db_path) as conn:
+        refs_failed = 0
+        with closing(sqlite3.connect(self.library_db_path)) as conn, conn:
             existing = {
                 str(r[0])
                 for r in conn.execute("SELECT item_id FROM library_items").fetchall()
             }
         for card in COMMON_REFERENCE_CARDS:
             if card["item_id"] not in existing:
-                self.store_library_item(
+                result = self.store_library_item(
                     title=card["title"],
                     body=card["body"],
                     category=card["category"],
@@ -79,7 +85,10 @@ class HermesLibraryMixin:
                     quality_score=1.0,
                     config=config,
                 )
-                refs_added += 1
+                if result.get("ok"):
+                    refs_added += 1
+                else:
+                    refs_failed += 1
         for sop in SOP_TEMPLATE_LIBRARY:
             iid = f"sop-{sop['template_id']}"
             if iid not in existing:
@@ -90,7 +99,7 @@ class HermesLibraryMixin:
                     "## Tool Pipeline\n" + "\n".join(f"- `{s['tool']}` ({json.dumps(s.get('args') or {})})" for s in sop["tool_pipeline"]) + "\n\n"
                     f"## Output Template\n{sop['output_template']}\n"
                 )
-                self.store_library_item(
+                result = self.store_library_item(
                     title=f"SOP: {sop['title']}",
                     body=body_txt,
                     category="sop_template",
@@ -102,8 +111,23 @@ class HermesLibraryMixin:
                     quality_score=1.0,
                     config=config,
                 )
-                refs_added += 1
-        return {"skills_added": skills_added, "refs_added": refs_added}
+                if result.get("ok"):
+                    refs_added += 1
+                else:
+                    refs_failed += 1
+        return {"skills_added": skills_added, "refs_added": refs_added, "refs_failed": refs_failed}
+
+    def _write_library_markdown(self, item_id: str, content: str, *, limit_bytes: int = 10 * 1024**3) -> tuple[str, int]:
+        """Write an immutable version under a cooperative document-folder budget.
+
+        The budget counts only immediate regular document-folder files, not
+        SQLite, skills, backups, nested data, or disk blocks. It cannot bound
+        older or uncooperative writers, nor is it an OS security boundary.
+        No old or failed files are deleted. Index publication is a separate
+        SQLite transaction; failures may leave additional retained versions.
+        """
+        from .library_budget_prototype import write_immutable_with_budget
+        return write_immutable_with_budget(self.library_items_dir, item_id, content, limit_bytes)
 
     def store_library_item(
         self,
@@ -124,18 +148,36 @@ class HermesLibraryMixin:
         import hashlib
         from datetime import datetime, timedelta, timezone
 
-        self._init_library_db()
+        # Do not normalize two distinct supplied IDs into the same key. That
+        # could silently replace the index entry for an unrelated document.
+        if not isinstance(item_id, str) or (item_id and (len(item_id) > 200 or not re.fullmatch(r"[A-Za-z0-9_-]+", item_id))):
+            return {"ok": False, "error": "Invalid library item identifier; use only letters, digits, underscores and hyphens (maximum 200 characters)."}
+        # Validate all fields used later by the filesystem and SQLite before
+        # creating an immutable document. Invalid values must not consume the
+        # limited document budget or leave orphan files.
+        import math
+        if any(not isinstance(value, str) for value in (title, body, category, source_type, source_url, tags, summary)):
+            return {"ok": False, "error": "Library text fields must be strings; nothing was stored."}
+        if type(pinned) is not bool or isinstance(ttl_days, bool) or isinstance(quality_score, bool):
+            return {"ok": False, "error": "Invalid library retention or quality; nothing was stored."}
+        try:
+            valid_ttl = int(ttl_days)
+            valid_quality = float(quality_score)
+            if not 1 <= valid_ttl <= 365000 or not math.isfinite(valid_quality):
+                raise ValueError("invalid retention or quality")
+        except (ValueError, TypeError, OverflowError):
+            return {"ok": False, "error": "Invalid library retention or quality; nothing was stored."}
         clean_title = (title or "Untitled Reference").strip()[:180]
-        clean_body = (body or "").strip()
+        clean_body = body.strip()
         if not clean_body:
             return {"ok": False, "error": "Empty library content"}
+        self._init_library_db()
 
         if not item_id:
             key_src = source_url.strip() or f"{category}:{clean_title.lower()}"
             item_id = f"lib-{hashlib.sha256(key_src.encode('utf-8')).hexdigest()[:14]}"
-        safe_id = re.sub(r"[^a-zA-Z0-9_-]+", "-", item_id).strip("-") or "lib-item"
+        safe_id = item_id
 
-        md_path = self.library_items_dir / f"{safe_id}.md"
         header = (
             f"# {clean_title}\n"
             f"- Category: {category}\n"
@@ -143,15 +185,19 @@ class HermesLibraryMixin:
             f"- Updated: {utc_now_iso()}\n\n"
         )
         full_md = header + clean_body + "\n"
-        md_path.write_text(full_md, encoding="utf-8")
-        bsize = md_path.stat().st_size
+        from .library_budget_prototype import BudgetExceeded, BudgetUnavailable
+        try:
+            filename, bsize = self._write_library_markdown(safe_id, full_md, limit_bytes=self.get_library_max_bytes(config))
+        except (BudgetExceeded, BudgetUnavailable) as exc:
+            return {"ok": False, "error": str(exc), "warning": "Only document-folder logical bytes are budgeted; the full library disk-size target is not enforced. No files were deleted."}
+        md_path = self.library_items_dir / filename
 
         now_dt = datetime.now(timezone.utc)
         now_iso = now_dt.isoformat()
-        exp_iso = "" if pinned else (now_dt + timedelta(days=max(1, int(ttl_days)))).isoformat()
+        exp_iso = "" if pinned else (now_dt + timedelta(days=valid_ttl)).isoformat()
         clean_sum = (summary or clean_body.splitlines()[0] if clean_body else "")[:320]
 
-        with sqlite3.connect(self.library_db_path) as conn:
+        with closing(sqlite3.connect(self.library_db_path)) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO library_items(
@@ -184,7 +230,7 @@ class HermesLibraryMixin:
                     clean_sum,
                     str(md_path),
                     bsize,
-                    float(quality_score),
+                    valid_quality,
                     1 if pinned else 0,
                     now_iso,
                     now_iso,
@@ -199,10 +245,49 @@ class HermesLibraryMixin:
             )
             conn.commit()
 
-        # Enforce configurable 1 GB - 200 GB cap automatically when storing new items
+        # Cleanup is currently disabled; report that the configured target is not enforced.
+        result = {"ok": True, "item_id": safe_id, "path": str(md_path), "bytes": bsize,
+                  "warning": "Library cleanup is unavailable; the full library disk-size target is not enforced. Only document-folder logical bytes are limited; older versions remain."}
         if config is not None and bool(getattr(config, "hermes_library_auto_prune", True)):
-            self.prune_library(config, aggressive=False)
-        return {"ok": True, "item_id": safe_id, "path": str(md_path), "bytes": bsize}
+            prune = self.prune_library(config, aggressive=False)
+            if not prune.get("ok"):
+                result["warning"] = prune.get("error", "Automatic library cleanup is unavailable.")
+        return result
+
+    def _safe_library_excerpt(self, item_id: str, stored_path: str) -> str | None:
+        """Read only a regular, single-link file within the designated library.
+
+        Database content is untrusted; do not follow its paths or symlinks.
+        This is not isolation from a malicious same-user process that can race
+        directory replacement. On unsupported platforms, return no excerpt.
+        """
+        iid = str(item_id)
+        if len(iid) > 200 or not re.fullmatch(r"[A-Za-z0-9_-]+", iid):
+            return None
+        supplied = Path(str(stored_path))
+        name = supplied.name
+        if name != iid + ".md" and not re.fullmatch(re.escape(iid) + r"--[0-9a-f]{32}\.md", name):
+            return None
+        expected = Path(self.library_items_dir) / name
+        if not supplied.is_absolute() or os.path.abspath(str(supplied)) != os.path.abspath(str(expected)):
+            return None
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        directory = getattr(os, "O_DIRECTORY", 0)
+        if not nofollow or not directory or os.open not in os.supports_dir_fd:
+            return None
+        dfd = fd = None
+        try:
+            dfd = os.open(self.library_items_dir, os.O_RDONLY | directory | nofollow)
+            fd = os.open(name, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dfd)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return None
+            return os.read(fd, 8192).decode("utf-8", "replace")[:900]
+        except (OSError, ValueError, TypeError):
+            return None
+        finally:
+            if fd is not None: os.close(fd)
+            if dfd is not None: os.close(dfd)
 
     def search_library(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
         self._init_library_db()
@@ -213,7 +298,7 @@ class HermesLibraryMixin:
         fts_q = " OR ".join(f'"{t}"' for t in tokens[:10])
         hits: list[dict[str, Any]] = []
         try:
-            with sqlite3.connect(self.library_db_path) as conn:
+            with closing(sqlite3.connect(self.library_db_path)) as conn, conn:
                 rows = conn.execute(
                     """
                     SELECT li.item_id, li.title, li.category, li.source_type, li.source_url,
@@ -230,12 +315,9 @@ class HermesLibraryMixin:
                 for r in rows:
                     iid, title, cat, stype, surl, summ, fpath, qscore, hcnt = r
                     excerpt = summ
-                    try:
-                        p_md = Path(str(fpath))
-                        if p_md.exists():
-                            excerpt = p_md.read_text(encoding="utf-8", errors="ignore")[:900]
-                    except Exception:
-                        pass
+                    safe_excerpt = self._safe_library_excerpt(str(iid), str(fpath))
+                    if safe_excerpt is not None:
+                        excerpt = safe_excerpt
                     hits.append(
                         {
                             "item_id": iid,
@@ -263,7 +345,7 @@ class HermesLibraryMixin:
         target = (item_id_or_url or "").strip()
         if not target:
             return {"ok": False, "error": "Specify item_id or source_url"}
-        with sqlite3.connect(self.library_db_path) as conn:
+        with closing(sqlite3.connect(self.library_db_path)) as conn, conn:
             cur = conn.execute(
                 "UPDATE library_items SET incorrect = 1, quality_score = 0.0 WHERE item_id = ? OR source_url = ?",
                 (target, target),
@@ -275,81 +357,14 @@ class HermesLibraryMixin:
         return {"ok": True, "flagged": changed}
 
     def prune_library(self, config: AppConfig | None = None, *, aggressive: bool = False) -> dict[str, Any]:
-        """Prunes incorrect, expired, unused old web entries, and enforces the 1 GB - 200 GB user size cap."""
-        from datetime import datetime, timedelta, timezone
+        """Fail closed until file/database removal is recoverable and confined.
 
-        self._init_library_db()
-        max_bytes = self.get_library_max_bytes(config)
-        now_dt = datetime.now(timezone.utc)
-        stale_unused_cutoff = (now_dt - timedelta(days=(7 if aggressive else 30))).isoformat()
-        stale_any_cutoff = (now_dt - timedelta(days=(30 if aggressive else 90))).isoformat()
-        now_iso = now_dt.isoformat()
-
-        removed_reasons: dict[str, int] = {"incorrect": 0, "expired_or_unused": 0, "quota_evicted": 0}
-        with sqlite3.connect(self.library_db_path) as conn:
-            # 1. Remove explicitly incorrect or low-quality entries
-            bad_rows = conn.execute(
-                "SELECT item_id, file_path FROM library_items WHERE incorrect = 1 OR quality_score < 0.25"
-            ).fetchall()
-            for iid, fpath in bad_rows:
-                try:
-                    Path(str(fpath)).unlink(missing_ok=True)
-                except Exception:
-                    pass
-                conn.execute("DELETE FROM library_items WHERE item_id = ?", (iid,))
-                conn.execute("DELETE FROM library_fts WHERE item_id = ?", (iid,))
-                removed_reasons["incorrect"] += 1
-
-            # 2. Remove expired or unused stale web items (never delete pinned built-in items)
-            stale_rows = conn.execute(
-                """
-                SELECT item_id, file_path FROM library_items
-                WHERE pinned = 0 AND (
-                    (expires_at != '' AND expires_at < ?)
-                    OR (hits = 0 AND updated_at < ?)
-                    OR (last_used_at < ?)
-                )
-                """,
-                (now_iso, stale_unused_cutoff, stale_any_cutoff),
-            ).fetchall()
-            for iid, fpath in stale_rows:
-                try:
-                    Path(str(fpath)).unlink(missing_ok=True)
-                except Exception:
-                    pass
-                conn.execute("DELETE FROM library_items WHERE item_id = ?", (iid,))
-                conn.execute("DELETE FROM library_fts WHERE item_id = ?", (iid,))
-                removed_reasons["expired_or_unused"] += 1
-
-            # 3. Enforce configured 1 GB - 200 GB cap
-            total_bytes = int(conn.execute("SELECT COALESCE(SUM(byte_size), 0) FROM library_items").fetchone()[0] or 0)
-            if total_bytes > max_bytes:
-                evict_rows = conn.execute(
-                    """
-                    SELECT item_id, file_path, byte_size FROM library_items
-                    WHERE pinned = 0
-                    ORDER BY quality_score ASC, hits ASC, last_used_at ASC
-                    """
-                ).fetchall()
-                for iid, fpath, bsz in evict_rows:
-                    if total_bytes <= max_bytes:
-                        break
-                    try:
-                        Path(str(fpath)).unlink(missing_ok=True)
-                    except Exception:
-                        pass
-                    conn.execute("DELETE FROM library_items WHERE item_id = ?", (iid,))
-                    conn.execute("DELETE FROM library_fts WHERE item_id = ?", (iid,))
-                    total_bytes -= int(bsz or 0)
-                    removed_reasons["quota_evicted"] += 1
-            conn.commit()
-
-        return {
-            "ok": True,
-            "removed": sum(removed_reasons.values()),
-            "breakdown": removed_reasons,
-            "max_gb": round(max_bytes / (1024**3), 2),
-        }
+        The former implementation unlinked database-supplied paths before the
+        SQLite transaction committed. No files or records are removed here.
+        Consequently the configured disk cap is NOT enforced by this method.
+        """
+        return {"ok": False, "removed": 0, "breakdown": {},
+                "error": "Library cleanup is temporarily disabled to protect files; the disk-size limit is not enforced."}
 
     _AUTHORITATIVE_DOC_DOMAINS: tuple[str, ...] = (
         "docs.python.org",
@@ -421,7 +436,7 @@ class HermesLibraryMixin:
         raw = self._load_library_topics_raw()
         self._init_library_db()
         counts: dict[str, tuple[int, int]] = {}
-        with sqlite3.connect(self.library_db_path) as conn:
+        with closing(sqlite3.connect(self.library_db_path)) as conn, conn:
             all_rows = conn.execute(
                 "SELECT title, category, source_type, tags, byte_size FROM library_items"
             ).fetchall()
@@ -485,6 +500,8 @@ class HermesLibraryMixin:
         key_raw = (topic_or_id or "").strip()
         if not key_raw:
             return {"ok": False, "error": "Specify topic or topic_id to remove."}
+        if remove_items:
+            return {"ok": False, "error": "Topic removal with item cleanup is temporarily disabled to protect files; nothing was removed."}
         with self._lock:
             data = self._load_library_topics_raw()
             tid = key_raw if key_raw in data else self._topic_slug(key_raw)
@@ -497,30 +514,13 @@ class HermesLibraryMixin:
             removed_rec = data.pop(tid)
             self._save_library_topics_raw(data)
 
-        removed_items = 0
-        if remove_items:
-            self._init_library_db()
-            with sqlite3.connect(self.library_db_path) as conn:
-                rows = conn.execute(
-                    "SELECT item_id, file_path FROM library_items WHERE pinned = 0 AND tags LIKE ?",
-                    (f"%{tid}%",),
-                ).fetchall()
-                for iid, fpath in rows:
-                    try:
-                        Path(str(fpath)).unlink(missing_ok=True)
-                    except Exception:
-                        pass
-                    conn.execute("DELETE FROM library_items WHERE item_id = ?", (iid,))
-                    conn.execute("DELETE FROM library_fts WHERE item_id = ?", (iid,))
-                    removed_items += 1
-                conn.commit()
-        return {"ok": True, "removed_topic": removed_rec.get("topic"), "topic_id": tid, "removed_items": removed_items}
+        return {"ok": True, "removed_topic": removed_rec.get("topic"), "topic_id": tid, "removed_items": 0}
 
     def list_library_items(self, *, query: str = "", category: str = "", limit: int = 80) -> list[dict[str, Any]]:
         self._init_library_db()
         ql = (query or "").strip().lower()
         cl = (category or "").strip().lower()
-        with sqlite3.connect(self.library_db_path) as conn:
+        with closing(sqlite3.connect(self.library_db_path)) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT item_id, title, category, source_type, source_url, tags, summary,
@@ -561,23 +561,10 @@ class HermesLibraryMixin:
         return out
 
     def delete_library_item(self, item_id: str) -> dict[str, Any]:
-        self._init_library_db()
-        iid = (item_id or "").strip()
-        if not iid:
+        """Do not delete database-supplied files until safe recovery exists."""
+        if not (item_id or "").strip():
             return {"ok": False, "error": "Specify item_id to delete."}
-        with sqlite3.connect(self.library_db_path) as conn:
-            row = conn.execute("SELECT file_path, title FROM library_items WHERE item_id = ?", (iid,)).fetchone()
-            if not row:
-                return {"ok": False, "error": f"Library item '{iid}' not found."}
-            fpath, title = row
-            try:
-                Path(str(fpath)).unlink(missing_ok=True)
-            except Exception:
-                pass
-            conn.execute("DELETE FROM library_items WHERE item_id = ?", (iid,))
-            conn.execute("DELETE FROM library_fts WHERE item_id = ?", (iid,))
-            conn.commit()
-        return {"ok": True, "deleted_id": iid, "title": title}
+        return {"ok": False, "error": "Library deletion is temporarily disabled to protect files; nothing was removed."}
 
     def harvest_library_topic(
         self,
@@ -674,21 +661,37 @@ class HermesLibraryMixin:
             qscore = 0.96 if is_auth else 0.85
             for c_idx, ch in enumerate(chunks):
                 suffix = f" (Part {c_idx + 1}/{len(chunks)})" if len(chunks) > 1 else ""
-                cid = f"{tid}-{abs(hash((url or title, c_idx))) % 10**10}"
-                res = self.store_library_item(
-                    title=f"{title[:130]}{suffix}",
-                    body=ch,
-                    category=category,
-                    source_type="web",
-                    source_url=url,
-                    tags=f"{tid} {query} {ver_tags}".strip(),
-                    summary=(snip or ch.splitlines()[0])[:280],
-                    item_id=cid,
-                    quality_score=qscore,
-                    config=config,
-                )
+                try:
+                    cid = _stable_harvest_chunk_id(tid, url or title, c_idx)
+                except ValueError:
+                    return {"ok": False, "error": "Cannot safely identify this topic or source; no further chunks were stored.", "stored_chunks": stored_chunks}
+                try:
+                    res = self.store_library_item(
+                        title=f"{title[:130]}{suffix}",
+                        body=ch,
+                        category=category,
+                        source_type="web",
+                        source_url=url,
+                        tags=f"{tid} {query} {ver_tags}".strip(),
+                        summary=(snip or ch.splitlines()[0])[:280],
+                        item_id=cid,
+                        quality_score=qscore,
+                        config=config,
+                    )
+                except Exception:
+                    res = {"ok": False}
                 if res.get("ok"):
                     stored_chunks += 1
+                else:
+                    return {"ok": False, "topic_id": tid, "topic": query,
+                            "pages_fetched": pages_fetched, "stored_chunks": stored_chunks,
+                            "partial": stored_chunks > 0,
+                            "error": "Library could not store a harvested chunk; harvesting stopped. Earlier chunks were retained."}
+
+        if stored_chunks == 0:
+            return {"ok": False, "topic_id": tid, "topic": query,
+                    "pages_fetched": pages_fetched, "stored_chunks": 0,
+                    "partial": False, "reason": "No useful documentation chunks were stored."}
 
         with self._lock:
             d2 = self._load_library_topics_raw()
@@ -716,21 +719,32 @@ class HermesLibraryMixin:
             targets = [t["topic_id"] for t in self.list_library_topics()]
         stored_total = 0
         pages_total = 0
-        for tgt in targets[:20]:
+        topics_failed = 0
+        selected = targets[:20]
+        for tgt in selected:
             try:
                 hr = self.harvest_library_topic(tgt, config, max_pages=2)
                 stored_total += int(hr.get("stored_chunks", 0) or 0)
                 pages_total += int(hr.get("pages_fetched", 0) or 0)
+                if not hr.get("ok"):
+                    topics_failed += 1
             except Exception:
-                continue
-        return {"ok": True, "stored": stored_total, "pages_fetched": pages_total, "topics_processed": len(targets[:20])}
+                topics_failed += 1
+        return {"ok": topics_failed == 0, "stored": stored_total, "pages_fetched": pages_total,
+                "topics_processed": len(selected), "topics_failed": topics_failed,
+                "partial": topics_failed > 0 and stored_total > 0}
+
+    def audit_library_files(self) -> dict[str, Any]:
+        """Non-destructive, approximate reconciliation; not a deletion list."""
+        from .library_audit import audit_library
+        return audit_library(self.library_db_path, self.library_items_dir)
 
     def get_library_stats(self, config: AppConfig | None = None) -> dict[str, Any]:
         self._init_library_db()
         max_bytes = self.get_library_max_bytes(config)
         max_gb = int(round(max_bytes / (1024**3)))
         cats: dict[str, dict[str, int]] = {}
-        with sqlite3.connect(self.library_db_path) as conn:
+        with closing(sqlite3.connect(self.library_db_path)) as conn, conn:
             row = conn.execute(
                 """
                 SELECT COUNT(*),
@@ -755,6 +769,10 @@ class HermesLibraryMixin:
             "web_items": web_items,
             "skills_count": skills_cnt,
             "topics_count": topics_cnt,
+            "storage_notice": "Only indexed document bytes are counted. Actual disk use may be higher. Cleanup is unavailable and the storage target is not enforced.",
+            "quota_enforced": False,
+            "document_budget_notice": "Cooperating writes are limited by logical bytes in the immediate document directory; this is not a full library quota.",
+            "cleanup_available": False,
             "total_bytes": total_bytes,
             "total_mb": round(total_bytes / (1024 * 1024), 2),
             "remaining_bytes": rem_bytes,
@@ -777,7 +795,7 @@ class HermesLibraryMixin:
         cats: list[str] = []
         item_titles: list[str] = []
         try:
-            with sqlite3.connect(self.library_db_path) as conn:
+            with closing(sqlite3.connect(self.library_db_path)) as conn, conn:
                 cats = [str(r[0]) for r in conn.execute("SELECT DISTINCT category FROM library_items").fetchall() if r[0]]
                 item_titles = [
                     str(r[0])

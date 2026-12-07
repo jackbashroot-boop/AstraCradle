@@ -190,9 +190,7 @@ class AstraCradleActionsMixin:
             device_registry=self.device_registry,
             companion=self.mobile_companion,
         )
-        self.config_obj = self.cfg_mgr.load()
-        repaired = sum(1 for e in self.latest_self_heal if e.repaired_automatically)
-        self.show_toast(f"Self-Heal verified {len(self.latest_self_heal)} invariants ({repaired} auto-repaired).")
+        self.show_toast("Self-Heal is temporarily unavailable; no checks or repairs were performed.", important=True)
         if self.current_nav == "safeguards":
             self._render_safeguards()
 
@@ -200,8 +198,7 @@ class AstraCradleActionsMixin:
         self.latest_self_heal, self.latest_audit = self.self_heal.simulate_fault_and_heal(
             self._active_adapter(), self.config_obj
         )
-        self.config_obj = self.cfg_mgr.load()
-        self.show_toast("Fault injected into config.json -> Self-Heal automatically restored from backup!")
+        self.show_toast("Fault simulation is temporarily unavailable; your configuration was not changed.", important=True)
         self._render_safeguards()
 
     def on_submit_crash_report(self, report=None) -> str:
@@ -240,7 +237,11 @@ class AstraCradleActionsMixin:
         )
 
     def on_rollback_entry(self, entry_id: str) -> None:
-        ok, msg = self.rollback_mgr.rollback_entry(entry_id)
+        try:
+            ok, msg = self.rollback_mgr.rollback_entry(entry_id)
+        except Exception:
+            self.show_toast("Rollback did not complete; no quarantine file restore was attempted. Inspect recovery evidence before retrying.", important=True)
+            return
         self.journal.log_event(
             "RollbackManager",
             "rollback_entry",
@@ -1894,4 +1895,56 @@ class AstraCradleActionsMixin:
             )
         self.show_toast(msg)
 
+    def on_smart_stream_buffer_router_shield(self) -> dict:
+        """1-Click Command Dashboard Action: Adaptive Video Buffer (5s->30s->120s),
+        Live Gaming vs. Video Classifier, Multi-Device LAN Buffer & Sinkhole CDN Pre-Resolution,
+        Router Outage/Reboot Redundancy + Daily 12:30 AM (00:30) Reset Schedule, and
+        Hardware-Adaptive PC Calibration & Passive Self-Optimizing Co-Evolution."""
+        ctrl = getattr(self, "stream_shield_ctrl", None)
+        if ctrl is None:
+            self.show_toast("Smart Stream, Buffer & Router Shield module is unavailable.")
+            return {"ok": False}
+
+        approved = True
+        if getattr(self, "_show_startup_popups", True):
+            approved = bool(
+                messagebox.askyesno(
+                    "Smart Stream, Buffer & Router Shield (1-Click Setup)",
+                    "Activate all 10 Smart Stream, Buffer & Router Shield protections?\n\n"
+                    "1. Adaptive Video Prebuffer: 5s Fast-Start -> 30s -> 120s (2-Minute Deep Cushion)\n"
+                    "2. Live Gaming vs. Video Classifier: 0ms prebuffer delay for Sunshine/Moonlight (Tier 1 AC_VO) & automatic 30s paced mode during game streams\n"
+                    "3. Multi-Device LAN Buffer & Sinkhole CDN Accelerator (192.168.0.193:53 & :8880)\n"
+                    "4. Router Outage/Reboot Redundancy: RFC 8767 serve-stale DNS + 2-minute buffer bridge\n"
+                    "5. Daily 12:30 AM (00:30) Router Reset Schedule with 12:28 AM Pre-Reboot 2-Minute Buffer Surge\n"
+                    "6. Hardware-Adaptive PC Calibration & Passive Self-Optimizing Co-Evolution Engine\n"
+                    "7. Stephen AI (Command Center Exclusive) <=15GB Non-Gaming / <=7GB Gaming VRAM Enforcer (1GB Anti-Stutter Buffer, OLLAMA_CONTEXT_LENGTH=16000; Astra=Pure Deterministic 0MB VRAM)\n"
+                    "8. CachyOS Hybrid CPU (P-Core / E-Core) Affinity & Gaming Scheduler Tuner\n"
+                    "9. Router Outage Failover Simulator & 12:28 AM -> 12:32 AM Reboot Verification Ledger\n"
+                    "10. SPECTRUM.EXE 4-Path Home Wi-Fi & LAN Presence / Motion Radar (Existing Network Only, Zero Extra Hardware)\n\n"
+                    "Click Yes to apply across local players/browsers and arm LAN/Router protection.",
+                )
+            )
+
+        mpv_conf = Path.home() / ".config" / "mpv" / "mpv.conf"
+        res = ctrl.execute_one_click_command_dashboard_setup(
+            user_approved=approved,
+            mpv_conf_path=mpv_conf if approved else None,
+        )
+        self.show_toast(res["summary"], color=self.palette.accent_jade)
+        steps_txt = "\n".join(res.get("steps_completed", []))
+        router_step = (
+            res.get("router_qos_plan", {})
+            .get("daily_router_reset_schedule", {})
+            .get("router_ui_schedule_step", "Advanced -> System -> Reboot -> 00:30 Every Day")
+        )
+        self._copy_text(f"{res['summary']}\n\n{steps_txt}\n\nRouter Daily Reset Step: {router_step}")
+        if getattr(self, "_show_startup_popups", True):
+            messagebox.showinfo(
+                "Smart Stream, Buffer & Router Shield Active",
+                f"{res['summary']}\n\n"
+                f"{steps_txt}\n\n"
+                f"TP-Link Archer AX55 Daily 12:30 AM Reset Setting:\n{router_step}\n\n"
+                "(Summary & Router checklist copied to clipboard!)",
+            )
+        return res
 

@@ -64,9 +64,9 @@ class PlaybookBuilder:
             f"Host '{snap.hostname}' ({snap.os_family} {snap.os_release}, {snap.architecture}) scored "
             f"{score}/100 under profile '{config.active_profile}'. "
             f"CPU is at {snap.cpu_percent:.1f}%, RAM at {snap.mem_percent:.1f}%, with "
-            f"{format_bytes(total_reclaimable)} safely reclaimable and {len(report.recommendations)} "
+            f"{format_bytes(total_reclaimable)} identified for operator review and {len(report.recommendations)} "
             f"AI/process optimization suggestion(s). Playbook has {len(steps)} step(s): "
-            f"{actionable_count} auto-executable with Quarantine & Rollback, {manual_count} DIY guided."
+            f"{actionable_count} reviewable with Quarantine & Rollback, {manual_count} DIY guided."
         )
 
         return Playbook(

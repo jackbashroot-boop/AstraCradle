@@ -210,8 +210,8 @@ class LinuxAdapter(BaseOSAdapter):
                 "Temp Files",
                 Path("/tmp"),
                 "low",
-                "Temporary scratch artifacts (only user-owned expired files are touched).",
-                True,
+                "Shared temporary directory may contain active data. Not selected automatically; review carefully before any manual cleanup.",
+                False,
             ),
             (
                 "linux_xsession_logs",
@@ -327,15 +327,13 @@ class LinuxAdapter(BaseOSAdapter):
 
     def integrity_check_manual(self) -> list[str]:
         if shutil.which("pacman"):
-            pkg_cmd = "sudo pacman -Qk                              # Verify Arch / CachyOS package files"
+            pkg_cmd = "pacman -Qk                                   # Check installed package files"
         elif shutil.which("dnf"):
-            pkg_cmd = "sudo dnf check                               # Verify Fedora/RHEL package health"
+            pkg_cmd = "dnf check                                    # Check package dependencies"
         else:
-            pkg_cmd = "sudo apt-get check && sudo dpkg --configure -a   # Debian/Ubuntu package health"
+            pkg_cmd = "dpkg --audit                                 # Check package database status"
         return [
             pkg_cmd,
-            "sudo journalctl --vacuum-time=14d                # Trim system journal logs safely",
-            "sudo fstrim -av                                  # Verify/trim SSD blocks",
         ]
 
     def power_profile_info(self) -> dict[str, str]:
