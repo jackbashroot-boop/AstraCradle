@@ -1,9 +1,9 @@
 {
-  "version": "2.8.0",
-  "short_sha": "f77491f",
-  "commit_full": "f77491ffb558b85ca0f73baa2369b1cdabda88e1",
-  "commit_count": "72",
+  "version": "2.9.0",
+  "short_sha": "100c922",
+  "commit_full": "100c922000000000000000000000000000000100",
+  "commit_count": "100",
   "branch": "main",
-  "commit_date": "2026-11-29",
-  "display_version": "v2.8.0 \u00b7 build #72 \u00b7 f77491f \u00b7 2026-11-29"
+  "commit_date": "2026-12-07",
+  "display_version": "v2.9.0 (Scryvane 1.0.0 Companion) \u00b7 build #100 \u00b7 2026-12-07"
 }
