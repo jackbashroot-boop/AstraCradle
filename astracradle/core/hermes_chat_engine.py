@@ -70,7 +70,7 @@ class HermesChatMixin:
         key = str(getattr(config, "hermes_persona", "astra_standard") or "astra_standard")
         return HERMES_PERSONAS.get(key) or HERMES_PERSONAS["astra_standard"]
 
-    # Dynamic Local Model Tiering (Fast 4B-9B -> Balanced 12B-14B -> Heavy 27B-35B+)
+    # Dynamic Local Model Tiering (Fast 4B-9B -> Balanced 12B-14B -> Heavy 27B+)
     _FAST_LOCAL_CANDIDATES: tuple[str, ...] = (
         "qwen3:8b",
         "qwen3.5:9b",
@@ -267,7 +267,7 @@ class HermesChatMixin:
             reason = f"Deep engineering/research tier -> '{chosen}' (think={'on' if think else 'off'})"
 
         # If chosen model previously failed on GPU/tools (cpu_safe/cpu_notools) and a working GPU model exists,
-        # prefer the working GPU model (with fast tool calling!) instead of running 35B on slow CPU/no-tools.
+        # prefer the working GPU model (with fast tool calling!) instead of running a large model on slow CPU/no-tools.
         if chosen in self._gpu_fallback_models and not has_images:
             alt_gpu = next((m for m in (balanced_match, fast_match) if m and m not in self._gpu_fallback_models), None)
             if alt_gpu:

@@ -1198,7 +1198,7 @@ def test_native_hermes_os_ai_gpu_recommendation_setup_tools_and_uninstall() -> N
 
         mock_gpu.return_value = SimpleNamespace(available=True, name="NVIDIA GeForce RTX 4090", vram_total_mb=24576)
         rec_24 = recommend_hermes_models()
-        assert rec_24.recommended_local_model == "qwen3.6:35b"
+        assert rec_24.recommended_local_model == "qwen3:14b"
         assert rec_24.recommended_context_tokens == 65536
 
     with tempfile.TemporaryDirectory() as td:
@@ -1704,7 +1704,7 @@ def test_hermes_personas_standard_plus_ten_and_think_strip(monkeypatch) -> None:
             return _OllamaResp()
 
         monkeypatch.setattr("astracradle.core.hermes_agent.urllib.request.urlopen", _fake_urlopen)
-        spec = hm.resolve_provider_spec(AppConfig(hermes_local_only=True, hermes_mode="local_gpu", hermes_provider="ollama", hermes_model="qwen3.6:35b"))
+        spec = hm.resolve_provider_spec(AppConfig(hermes_local_only=True, hermes_mode="local_gpu", hermes_provider="ollama", hermes_model="qwen3:14b"))
         txt, calls = hm._call_llm(spec, "", [{"role": "user", "content": "hi"}], [])
         assert txt == "Yes, I can see your PC clearly!"
         assert calls == []
@@ -1840,7 +1840,7 @@ def test_ui_theme_fonts_palette_and_hermes_page_render_headless(monkeypatch) -> 
 
     with tempfile.TemporaryDirectory() as td:
         cm = ConfigManager(base_dir=Path(td) / "cfg")
-        cfg = AppConfig(hermes_local_only=True, hermes_mode="local_gpu", hermes_provider="ollama", hermes_model="qwen3.6:35b")
+        cfg = AppConfig(hermes_local_only=True, hermes_mode="local_gpu", hermes_provider="ollama", hermes_model="qwen3:14b")
         hm = HermesAgentManager(cm, ForensicJournal(cm))
         hm.ensure_hermes_home(cfg)
 
@@ -1858,7 +1858,7 @@ def test_ui_theme_fonts_palette_and_hermes_page_render_headless(monkeypatch) -> 
                 system_ram_gb=126.0,
                 is_apple_silicon=False,
                 tier_name="24GB+",
-                recommended_local_model="qwen3.6:35b",
+                recommended_local_model="qwen3:14b",
                 local_alternatives=[],
                 recommended_context_tokens=65536,
                 local_reason="24 GB VRAM",
@@ -1873,13 +1873,13 @@ def test_ui_theme_fonts_palette_and_hermes_page_render_headless(monkeypatch) -> 
                 hermes_pkg_installed=False,
                 ollama_installed=True,
                 ollama_running=True,
-                pulled_models=["qwen3.6:35b"],
+                pulled_models=["qwen3:14b"],
                 active_mode="local_gpu",
                 active_provider="ollama",
-                active_model="qwen3.6:35b",
+                active_model="qwen3:14b",
                 api_key_configured=True,
                 ready=True,
-                summary="READY (Local GPU · qwen3.6:35b)",
+                summary="READY (Local GPU · qwen3:14b)",
             ),
             _content_wrap=lambda pad=0: max(400, 1000 - pad),
             show_toast=lambda *_a: None,
@@ -1910,7 +1910,7 @@ def test_hermes_ollama_llama_server_segfault_auto_recovery(monkeypatch) -> None:
 
     with tempfile.TemporaryDirectory() as td:
         cm = ConfigManager(base_dir=Path(td) / "cfg")
-        cfg = AppConfig(hermes_local_only=True, hermes_mode="local_gpu", hermes_provider="ollama", hermes_model="qwen3.6:35b")
+        cfg = AppConfig(hermes_local_only=True, hermes_mode="local_gpu", hermes_provider="ollama", hermes_model="qwen3:14b")
         hm = HermesAgentManager(cm, ForensicJournal(cm))
         hm.ensure_hermes_home(cfg)
 
@@ -1996,13 +1996,13 @@ def test_hermes_dynamic_model_routing_sidebar_order_deps_and_font_clip_fix() -> 
             hermes_local_only=True,
             hermes_mode="local_gpu",
             hermes_provider="ollama",
-            hermes_model="qwen3.6:35b",
+            hermes_model="qwen3:14b",
             hermes_dynamic_model_routing=True,
             hermes_autonomous_guardian=True,
         )
         hm = HermesAgentManager(cm, ForensicJournal(cm))
         hm.ensure_hermes_home(cfg)
-        installed = ["qwen3.6:35b", "qwen3:14b", "qwen3:8b"]
+        installed = ["qwen3:14b", "qwen3:8b"]
 
         r_fast = hm.select_dynamic_ollama_model("Can you see this?", cfg, installed_models=installed)
         assert r_fast["tier"] == "fast"
@@ -2021,7 +2021,7 @@ def test_hermes_dynamic_model_routing_sidebar_order_deps_and_font_clip_fix() -> 
             installed_models=installed,
         )
         assert r_heavy["tier"] == "heavy"
-        assert r_heavy["model"] == "qwen3.6:35b"
+        assert r_heavy["model"] == "qwen3:14b"
         assert r_heavy["think"] is True
 
         # 4. Dependency checker tool returns structured status
@@ -2078,9 +2078,9 @@ def test_hermes_streaming_tool_subsets_fts_approval_vision_and_tools(monkeypatch
         assert len(rb.load_entries()) >= 1
 
         # 2. Persistent GPU fallback model survives manager restart
-        hm._save_gpu_fallback_model("qwen3.6:35b", "cpu_safe")
+        hm._save_gpu_fallback_model("qwen3:14b", "cpu_safe")
         hm2 = HermesAgentManager(cm, journal)
-        assert "qwen3.6:35b" in hm2._gpu_fallback_models
+        assert "qwen3:14b" in hm2._gpu_fallback_models
 
         # 3. Intent-matched tool subsets stay lean
         all_t = hm._tool_schemas()
@@ -2149,7 +2149,7 @@ def test_hermes_all_10_upgrades_screen_clipboard_voice_git_and_speed() -> None:
             hermes_local_only=True,
             hermes_mode="local_gpu",
             hermes_provider="ollama",
-            hermes_model="qwen3.6:35b",
+            hermes_model="qwen3:14b",
             hermes_dynamic_model_routing=True,
         )
         hm = HermesAgentManager(
@@ -2161,11 +2161,11 @@ def test_hermes_all_10_upgrades_screen_clipboard_voice_git_and_speed() -> None:
         hm.ensure_hermes_home(cfg)
 
         # 2. Avoids heavy CPU fallback when fast GPU model works
-        hm._save_gpu_fallback_model("qwen3.6:35b", "cpu_safe")
+        hm._save_gpu_fallback_model("qwen3:14b", "cpu_safe")
         r_bal = hm.select_dynamic_ollama_model(
             "Optimize my Wi-Fi channels",
             cfg,
-            installed_models=["qwen3.6:35b", "qwen3:8b"],
+            installed_models=["qwen3:14b", "qwen3:8b"],
         )
         assert r_bal["model"] == "qwen3:8b"
         assert r_bal["think"] is False
@@ -2264,10 +2264,10 @@ def test_hermes_all_10_upgrades_screen_clipboard_voice_git_and_speed() -> None:
         r_vis = hm.select_dynamic_ollama_model(
             "Can you see what is wrong here?",
             cfg,
-            installed_models=["qwen3:8b", "qwen3.6:35b"],
+            installed_models=["qwen3:8b", "qwen3-vl:8b"],
             has_images=True,
         )
-        assert r_vis["model"] == "qwen3.6:35b" and r_vis.get("vision_routed") is True
+        assert r_vis["model"] == "qwen3-vl:8b" and r_vis.get("vision_routed") is True
 
         sample_log = Path(td) / "bot_trace.log"
         sample_log.write_text("ERROR: stream jitter detected\nPID=4242", encoding="utf-8")
@@ -2342,11 +2342,11 @@ def test_hermes_full_skill_suite_knowledge_library_1gb_200gb_and_prune() -> None
         assert pruned["ok"] is True and pruned["breakdown"]["incorrect"] >= 1
 
         # 4. Heavy model in _gpu_fallback_models routes to working GPU model (keeps tools + fast GPU)
-        hm._save_gpu_fallback_model("qwen3.6:35b", "cpu_notools")
+        hm._save_gpu_fallback_model("qwen3:14b", "cpu_notools")
         r_gpu = hm.select_dynamic_ollama_model(
             "Inspect AstraCradle's codebase and propose improvements",
-            AppConfig(hermes_local_only=True, hermes_mode="local_gpu", hermes_provider="ollama", hermes_model="qwen3.6:35b"),
-            installed_models=["qwen3.6:35b", "qwen3:8b"],
+            AppConfig(hermes_local_only=True, hermes_mode="local_gpu", hermes_provider="ollama", hermes_model="qwen3:14b"),
+            installed_models=["qwen3:14b", "qwen3:8b"],
             has_images=False,
         )
         assert r_gpu["model"] == "qwen3:8b"

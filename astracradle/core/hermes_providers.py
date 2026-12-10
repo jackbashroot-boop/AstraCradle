@@ -55,23 +55,23 @@ def recommend_models_payload(gpu_collector=None, gpu_power=None) -> dict[str, An
     if effective_vram >= 44.0:
         tier = "Enthusiast / Workstation (48GB+ VRAM)"
         local_model = "llama3.3:70b"
-        alts = ["llama3.3:70b", "qwen3.6:35b", "qwen3.5:27b"]
+        alts = ["llama3.3:70b", "qwen3.5:27b", "qwen3:14b"]
         ctx = 65536
         viable = True
         reason = (
             f"Detected {gpu_name} ({effective_vram:.1f} GB effective VRAM). "
-            "Has full headroom for 70B-class tool calling or ultra-fast 35B MoE at 64K context."
+            "Has full headroom for 70B-class tool calling or 27B-class models at 64K context."
         )
     elif effective_vram >= 21.0:
-        tier = "High-End GPU (24GB+ VRAM · 20GB Non-Gaming / 12GB Gaming -> 8GB Stutter Fallback w/ 1GB Buffer)"
-        local_model = "gemma4:26b"
-        alts = ["gemma4:26b", "qwen3:14b", "gemma4:12b", "qwen3.5:9b"]
-        ctx = 16000
+        tier = "High-End GPU (24GB+ VRAM)"
+        local_model = "qwen3:14b"
+        alts = ["qwen3:14b", "qwen3.5:9b"]
+        ctx = 16384
         viable = True
         reason = (
-            f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM). "
-            "Uses Gemma 4 26B MoE (~16.9 GB w/ 16K Q8_0 KV cache) under the 19.0 GB ceiling (20 GB max - 1 GB buffer), "
-            "steps to Qwen3 14B (~10.8 GB) under the 12 GB gaming cap, and drops to Qwen3.5 9B (~6.1 GB) if gaming stutters."
+            f"Detected {gpu_name} ({effective_vram:.1f} GB VRAM, 24 GB-class). "
+            "Default is Qwen3 14B (~9.3 GB Q4) at 16K context, leaving VRAM headroom. "
+            "Qwen3.5 9B (~6.1 GB) is the low-VRAM option if the GPU is busy or memory is tight."
         )
     elif effective_vram >= 15.0:
         tier = "Performance GPU (16GB VRAM · 15GB Ceiling w/ 1GB Buffer)"

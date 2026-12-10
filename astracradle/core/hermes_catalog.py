@@ -594,7 +594,7 @@ COMMON_REFERENCE_CARDS: tuple[dict[str, str], ...] = (
             "# Ollama GPU & Model Speed Reference\n"
             "- Dual AMD GPU fix: set `Environment=\"ROCR_VISIBLE_DEVICES=0\"` in `/etc/systemd/system/ollama.service.d/override.conf`.\n"
             "- Fast chat models: `qwen3:4b`, `qwen3:8b`, `llama3.2:3b`, `gemma3:4b` with `think=false`.\n"
-            "- Vision models: `qwen3.6:35b`, `qwen3-vl`, `qwen2.5vl`, `llama3.2-vision`, `llava`, `gemma3`.\n"
+            "- Vision models: `qwen3-vl`, `qwen2.5vl`, `llama3.2-vision`, `llava`, `gemma3`.\n"
         ),
     },
     {

@@ -862,11 +862,11 @@ class HermesAgentManager(HermesLibraryMixin, HermesCustomToolsMixin, HermesChatM
             elif spec["requires_key"] and api_key:
                 can_escalate_in_app = True
             elif spec["provider"] == "ollama":
-                # Pick heaviest pulled local model (e.g. 35B/30B/14B) if Ollama is alive
+                # Pick heaviest pulled local model (e.g. 32B/27B/14B) if Ollama is alive
                 ok_o, pulled = self.find_all_local_ollama_models()
                 if ok_o and pulled:
                     best_heavy = next(
-                        (m for m in pulled if any(sz in m.lower() for sz in ("35b", "32b", "30b", "27b", "14b", "12b"))),
+                        (m for m in pulled if any(sz in m.lower() for sz in ("32b", "30b", "27b", "14b", "12b"))),
                         spec["model"],
                     )
                     target_spec["model"] = best_heavy

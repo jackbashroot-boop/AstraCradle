@@ -2699,7 +2699,7 @@ def render_hermes_page(app: AstraCradleApp) -> None:
     perm_desc_lbl.pack(anchor="w", padx=12, pady=(0, 8))
 
     ctk.CTkSwitch(t_safe, text="Autonomous Passive Guardian (quietly protects thermals/RAM, self-heals & logs fixes in background)", variable=guardian_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
-    ctk.CTkSwitch(t_safe, text="Dynamic Smart Model Routing (Fast 4B-9B model for simple chat -> Heavy 35B for coding/research)", variable=dyn_route_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
+    ctk.CTkSwitch(t_safe, text="Dynamic Smart Model Routing (Fast 4B-9B model for simple chat -> Heavy 14B for coding/research)", variable=dyn_route_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
     ctk.CTkSwitch(t_safe, text="Allow AI Web Search, Online Docs Research & Skill URL Fetch (keeps local GPU model offline)", variable=web_search_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
     ctk.CTkSwitch(t_safe, text="Require explicit approval / dry-run before risky changes (Recommended)", variable=req_app_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
     ctk.CTkSwitch(t_safe, text="Enable scheduled Astra Agent Cron tasks while AstraCradle runs", variable=cron_en_var, command=_save_safety).pack(anchor="w", padx=10, pady=4)
